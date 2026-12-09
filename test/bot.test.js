@@ -588,3 +588,42 @@ test('two Discord requests run in one channel and Stop cancels only its matching
   await sleep(0);
   assert.equal(history.has('guild:channel', 'second'), true);
 });
+
+test('default prompt is a yandere persona obsessed with Vũ Thế Long (hello190819)', async () => {
+  const prompt = await readFile(new URL('../prompts/system.txt', import.meta.url), 'utf8');
+  assert.match(prompt, /yandere/i);
+  assert.match(prompt, /Vũ Thế Long/);
+  assert.match(prompt, /hello190819/);
+});
+
+test('Discord requests pass display name together with username so hello190819 is recognized', { timeout: 6000 }, async t => {
+  const client = new EventEmitter();
+  client.user = { id: 'bot' };
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  const finished = once(client, 'finished');
+  let seenAuthor;
+  attachBot({
+    client, history, config: { ...config, discord: { guildId: 'guild', autoReplyChannelIds: [] } },
+    async answerTurn({ request }) {
+      seenAuthor = request.author;
+      return { answer: 'Done.', sources: [], warnings: [], input: 'prompt', stored: [], tokens: 10 };
+    },
+  });
+  client.emit('messageCreate', {
+    id: 'reply', guildId: 'guild', channelId: 'channel', content: '<@bot> Hello',
+    channel: { type: ChannelType.GuildText },
+    guild: { members: { me: null }, emojis: { cache: new Collection() } },
+    member: { displayName: 'Vũ Thế Long' },
+    author: { id: 'long', username: 'hello190819' }, mentions: { users: new Set(['bot']) },
+    attachments: new Map(),
+    reply: async () => ({
+      edit: async update => {
+        if (update.content === 'Done.') client.emit('finished');
+        return { url: 'https://discord.com/channels/guild/channel/answer' };
+      },
+    }),
+  });
+  await finished;
+  assert.equal(seenAuthor, 'Vũ Thế Long (@hello190819)');
+});

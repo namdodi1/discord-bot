@@ -94,7 +94,13 @@ async function discordInput(request, origin, target, referencedId, botId, signal
     if (!message || (message.channelId && message.channelId !== channelId) || seen.has(message.id)) return;
     if (message.id) seen.add(message.id);
     const content = message.content?.trim();
-    if (content) quoted.push(`${message.author?.displayName ?? 'Quoted message'}: ${content.slice(0, 4000)}`);
+    if (content) {
+      const quotedAuthor = message.author?.username
+        ? (message.author.displayName && message.author.displayName !== message.author.username
+          ? `${message.author.displayName} (@${message.author.username})` : message.author.username)
+        : (message.author?.displayName ?? 'Quoted message');
+      quoted.push(`${quotedAuthor}: ${content.slice(0, 4000)}`);
+    }
     for (const attachment of message.attachments?.values() ?? []) files.set(attachment.id, attachment);
     for (const snapshot of message.messageSnapshots?.values() ?? []) {
       if (snapshot.content?.trim()) quoted.push(`Forwarded message: ${snapshot.content.slice(0, 4000)}`);
@@ -221,7 +227,8 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
         request: {
           ...request, ...resolved, channel, channelId: origin.channelId,
           parentChannelId: parentId(origin),
-          author: origin.member?.displayName ?? user.username,
+          author: origin.member?.displayName && origin.member.displayName !== user.username
+            ? `${origin.member.displayName} (@${user.username})` : user.username,
           discordEmojis: guildEmojiTags(origin.guild),
         },
         signal,
