@@ -27,6 +27,8 @@ npm start
 
 Run `npm run register` before starting if you need to register the commands for a new Discord application or server.
 
+On Wispbyte, set `JS_FILE` to `index.js`. Keep `index.js`, `package.json`, and your separately uploaded `agent.env` in `/home/container`.
+
 Startup downloads the pinned public NVIDIA tokenizer files from Hugging Face. The SQLite database defaults to `data/chat.sqlite`. It stores conversation content, extracted text, sources, and the latest reasoning for each channel or thread. The latest reasoning survives bot restarts, and clearing channel history with `/reset` also clears its saved reasoning. The live reasoning preview is visible in the channel. Replies support Discord Markdown, Unicode emoji, and available custom server emoji.
 
 ## System prompts
