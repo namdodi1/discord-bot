@@ -1,4 +1,4 @@
-# Discord NIM Assistant
+# Discord Bot
 
 A Discord AI bot for a private test server. It replies in Vietnamese by default. It streams NVIDIA's reasoning into a single reply, then streams the answer into the same reply as it is generated. Long answers continue in follow-up messages after generation. Members share durable conversation history in a channel. Each thread has its own history.
 
