@@ -1,0 +1,29 @@
+{
+  "discord": {
+    "applicationId": "1566818216079265822",
+    "guildId": "1545374195540693004",
+    "autoReplyChannelIds": ["1566804908869427262"]
+  },
+  "models": {
+    "chat": "nvidia/nemotron-3-ultra-550b-a55b",
+    "chatTemperature": 0.6,
+    "vision": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+  },
+  "prompts": {
+    "defaultFile": "prompts/system.txt",
+    "channels": {}
+  },
+  "databasePath": "data/chat.sqlite",
+  "limits": {
+    "contextTokens": 1000000,
+    "completionTokens": 8192,
+    "timeoutMs": 180000,
+    "concurrentTurns": 2,
+    "cooldownMs": 10000,
+    "attachments": 4,
+    "attachmentBytes": 10485760,
+    "pdfPages": 50,
+    "documentCharacters": 100000,
+    "links": 3
+  }
+}

@@ -1,0 +1,432 @@
+import {
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, LabelBuilder, MessageFlags, ModalBuilder,
+  PermissionFlagsBits, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
+} from 'discord.js';
+import { findUrls } from './assistant.js';
+import { readTextAttachment } from './attachments.js';
+import { previewEdits, splitMessage } from './presentation.js';
+
+const noMentions = { parse: [], repliedUser: false };
+const sessionMs = 15 * 60 * 1000;
+const modalPromptLength = 4000;
+const maxPromptBytes = 64 * 1024;
+const reasoningLimit = 48000;
+const messageLink = /^https?:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/channels\/(\d+)\/(\d+)\/(\d+)\/?(?:[?#].*)?$/i;
+const textChannels = new Set([
+  ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.PublicThread,
+  ChannelType.PrivateThread, ChannelType.AnnouncementThread,
+]);
+
+function payload(content, components = []) {
+  return { content, components, allowedMentions: noMentions };
+}
+
+function guildEmojiTags(guild) {
+  if (!guild) return [];
+  const member = guild.members.me;
+  return guild.emojis.cache
+    .filter(emoji => emoji.available && emoji.name &&
+      (!emoji.roles.cache.size || emoji.roles.cache.some(role => member?.roles.cache.has(role.id))))
+    .map(emoji => emoji.toString());
+}
+
+function privateReply(interaction, content, components = []) {
+  return interaction.reply({ ...payload(content, components), flags: MessageFlags.Ephemeral });
+}
+
+function button(id, label, style = ButtonStyle.Secondary) {
+  return new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
+}
+
+function row(...parts) {
+  return new ActionRowBuilder().addComponents(parts);
+}
+
+function questionModal(id, title) {
+  return new ModalBuilder().setCustomId(id).setTitle(title).addComponents(row(
+    new TextInputBuilder().setCustomId('question').setLabel('Your question')
+      .setStyle(TextInputStyle.Paragraph).setMaxLength(4000).setRequired(true),
+  ));
+}
+
+function promptModal(id, value) {
+  return new ModalBuilder().setCustomId(`prompt-modal:${id}`).setTitle('Edit Channel Prompt')
+    .addLabelComponents(new LabelBuilder().setLabel('System prompt').setTextInputComponent(
+      new TextInputBuilder().setCustomId('prompt').setStyle(TextInputStyle.Paragraph)
+        .setMaxLength(modalPromptLength).setRequired(true).setValue(value),
+    ));
+}
+
+function sourceControls(id, sources) {
+  if (!sources.length) return [];
+  const options = sources.map((source, index) => ({
+    label: (source.title.trim() || 'Source').slice(0, 100), value: String(index),
+  }));
+  const menu = new StringSelectMenuBuilder().setCustomId(`sources:${id}`)
+    .setPlaceholder('Sources').addOptions(options);
+  return [row(menu)];
+}
+
+function sourceLine(source, index) {
+  const title = source.title.replace(/[\r\n<>]/g, ' ').trim();
+  return `[${source.index ?? index + 1}] ${title} — <${source.url.replaceAll('>', '%3E')}>`;
+}
+
+function textResult({ answer, warnings, sources }) {
+  return [answer, sources.length && `**Sources**\n${sources.map(sourceLine).join('\n')}`,
+    warnings.length && `**Unavailable or limited inputs**\n${warnings.map(note => '- ' + note).join('\n')}`,
+  ].filter(Boolean).join('\n\n');
+}
+
+function logFailure(error) {
+  const value = error?.status ?? error?.code;
+  const suffix = typeof value === 'number' ? ` (${value})` : '';
+  console.error(`Discord bot operation failed${suffix}.`);
+}
+
+async function discordInput(request, origin, target, referencedId, botId, signal) {
+  const seen = new Set();
+  const files = new Map();
+  const quoted = [];
+  const warnings = [];
+  const { guildId, channelId, channel } = origin;
+  function append(message) {
+    if (!message || (message.channelId && message.channelId !== channelId) || seen.has(message.id)) return;
+    if (message.id) seen.add(message.id);
+    const content = message.content?.trim();
+    if (content) quoted.push(`${message.author?.displayName ?? 'Quoted message'}: ${content.slice(0, 4000)}`);
+    for (const attachment of message.attachments?.values() ?? []) files.set(attachment.id, attachment);
+    for (const snapshot of message.messageSnapshots?.values() ?? []) {
+      if (snapshot.content?.trim()) quoted.push(`Forwarded message: ${snapshot.content.slice(0, 4000)}`);
+      for (const attachment of snapshot.attachments?.values() ?? []) files.set(attachment.id, attachment);
+    }
+  }
+  if (request.attachment) files.set(request.attachment.id, request.attachment);
+  if (origin.attachments) {
+    for (const attachment of origin.attachments.values()) files.set(attachment.id, attachment);
+    append({ messageSnapshots: origin.messageSnapshots });
+  }
+  append(target);
+
+  const links = request.mode === 'search' ? [] : request.url ? [request.url] : findUrls(request.text);
+  const messageIds = new Set();
+  if (referencedId && (!origin.reference?.channelId || origin.reference.channelId === channelId)) {
+    messageIds.add(referencedId);
+  }
+  for (const url of links) {
+    const match = messageLink.exec(url);
+    if (!match) continue;
+    if (request.url === url) {
+      request.url = undefined;
+      request.mode = 'ask';
+    }
+    if (match[1] !== guildId || match[2] !== channelId) {
+      warnings.push('Forward the message here to include content from another channel.');
+      continue;
+    }
+    messageIds.add(match[3]);
+  }
+  for (const id of [...messageIds].slice(0, 3)) {
+    signal.throwIfAborted();
+    if (seen.has(id)) continue;
+    try {
+      const message = await channel.messages.fetch({ message: id, force: true });
+      if (message.author?.id !== botId || request.includeBotQuote) append(message);
+      if (!message.content?.trim() && !message.attachments.size && !message.messageSnapshots?.size) {
+        warnings.push('The referenced message has no readable content.');
+      }
+    } catch {
+      warnings.push('A referenced Discord message was deleted or is unavailable.');
+    }
+  }
+  return { files: [...files.values()], quoted: quoted.join('\n\n').slice(0, 16000), warnings };
+}
+
+function responseError(error, signal) {
+  if (signal.aborted) return signal.reason?.name === 'TimeoutError'
+    ? 'The request timed out. Please try again.' : 'Stopped.';
+  if (error.status === 429 || error.status === 432) return 'The AI service is rate limited. Try again later.';
+  if (error.status === 401 || error.status === 403) return 'The AI service rejected its credentials. Ask an administrator to check setup.';
+  if (error.contextLength || error.message?.startsWith('This request exceeds')) {
+    return 'This request exceeds the available context window. Try fewer links or smaller attachments.';
+  }
+  return 'I could not complete this request. Please try again.';
+}
+
+export function attachBot({ client, config, answerTurn, history, getPrompt }) {
+  const active = new Map();
+  const sessions = new Map();
+  const cooldowns = new Map();
+  const autoChannels = new Set(config.discord.autoReplyChannelIds);
+  const { limits } = config;
+  const key = origin => `${origin.guildId}:${origin.channelId}`;
+  const parentId = origin => origin.channel?.isThread?.() ? origin.channel.parentId : undefined;
+  const activePrompt = origin => getPrompt(origin.channelId, parentId(origin));
+  const canEditPrompt = origin => origin.memberPermissions?.has(PermissionFlagsBits.Administrator);
+
+  function saveSession(id, session) {
+    const now = Date.now();
+    for (const [entry, data] of sessions) if (data.until <= now) sessions.delete(entry);
+    if (sessions.size >= 512) sessions.delete(sessions.keys().next().value);
+    sessions.set(id, { ...session, until: now + sessionMs });
+  }
+
+  function getSession(id, channel, type) {
+    const session = sessions.get(id);
+    return session?.until > Date.now() && session.channel === channel && session.type === type ? session : undefined;
+  }
+
+  function permitted(origin) {
+    return origin.guildId === config.discord.guildId && textChannels.has(origin.channel?.type);
+  }
+
+  async function runTurn(origin, request, { target, referencedId, interaction = false } = {}) {
+    const channel = key(origin);
+    if (active.has(origin.id) || history.has(channel, origin.id)) return;
+    const user = interaction ? origin.user : origin.author;
+    const now = Date.now();
+    const blocked = active.size >= limits.concurrentTurns ? 'I’m busy right now. Please try again shortly.' :
+      (cooldowns.get(user.id) > now ? 'Please wait a few seconds before starting another request.' : null);
+    if (blocked) {
+      return interaction ? privateReply(origin, blocked) : origin.reply(payload(blocked));
+    }
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(limits.timeoutMs)]);
+    const task = { channel, owner: user.id, controller, finishing: false };
+    active.set(origin.id, task);
+    for (const [id, until] of cooldowns) if (until <= now) cooldowns.delete(id);
+    cooldowns.set(user.id, now + limits.cooldownMs);
+    let preview;
+    let edit;
+    let delivered = false;
+    let reasoning = '';
+    let reasoningTruncated = false;
+    let nextReasoningStage = false;
+    try {
+      const controls = [row(button(`stop:${origin.id}`, 'Stop', ButtonStyle.Danger))];
+      let follow;
+      if (interaction) {
+        await origin.deferReply();
+        edit = (content, parts) => origin.editReply(payload(content, parts));
+        follow = content => origin.followUp(payload(content));
+        await edit('**Thinking…**', controls);
+      } else {
+        const message = await origin.reply(payload('**Thinking…**', controls));
+        edit = (content, parts) => message.edit(payload(content, parts));
+        follow = content => origin.channel.send(payload(content));
+      }
+      preview = previewEdits({ edit: content => edit(content, controls), onError: logFailure });
+      const resolved = await discordInput(request, origin, target, referencedId, client.user.id, signal);
+      const reply = await answerTurn({
+        request: {
+          ...request, ...resolved, channel, channelId: origin.channelId,
+          parentChannelId: parentId(origin),
+          author: origin.member?.displayName ?? user.username,
+          discordEmojis: guildEmojiTags(origin.guild),
+        },
+        signal,
+        status(status) {
+          nextReasoningStage = Boolean(reasoning);
+          preview.status(status);
+        },
+        reasoning(delta) {
+          if (nextReasoningStage) reasoning += '\n\n';
+          nextReasoningStage = false;
+          reasoning += delta;
+          if (reasoning.length > reasoningLimit) {
+            reasoning = reasoning.slice(-reasoningLimit).replace(/^[\uDC00-\uDFFF]/, '');
+            reasoningTruncated = true;
+          }
+          preview.reasoning(delta);
+        },
+        answerDelta: preview.answer,
+      });
+      await preview.close();
+      signal.throwIfAborted();
+      task.finishing = true;
+      const [first, ...rest] = splitMessage(textResult(reply));
+      if (reply.sources.length) saveSession(origin.id, { type: 'answer', channel, sources: reply.sources });
+      const posted = await edit(first, sourceControls(origin.id, reply.sources));
+      delivered = true;
+      for (const chunk of rest) await follow(chunk);
+      history.saveReply(channel, origin.id, reply, {
+        text: reasoning.trim(), truncated: reasoningTruncated, url: posted?.url,
+      });
+    } catch (error) {
+      task.finishing = true;
+      if (!signal.aborted) logFailure(error);
+      await preview?.close();
+      if (edit && !delivered) await edit(responseError(error, signal), []).catch(logFailure);
+    } finally {
+      active.delete(origin.id);
+    }
+  }
+
+  async function showReasoning(origin) {
+    const latest = history.getReasoning(key(origin));
+    if (!latest) return privateReply(origin, 'No reasoning is available for the latest answer in this channel.');
+    const heading = latest.url ? '**Reasoning for the [latest answer](' + latest.url + ')**' :
+      '**Reasoning for the latest answer**';
+    const header = latest.truncated ? heading + '\n_Only the most recent portion was retained._' : heading;
+    const content = header + '\n\n' + latest.text;
+    const options = { flags: MessageFlags.Ephemeral | MessageFlags.SuppressEmbeds };
+    const [first, ...rest] = content.length <= 2000 ? [content] : splitMessage(content);
+    await origin.reply({ ...payload(first), ...options });
+    for (const chunk of rest) await origin.followUp({ ...payload(chunk), ...options });
+  }
+
+  function savePrompt(origin, previous, value) {
+    const prompt = value.trim();
+    if (!prompt) return 'The prompt is empty. Use /prompt reset to restore the configured prompt.';
+    if (activePrompt(origin) !== previous) {
+      return 'The prompt changed while you were editing. Open /prompt edit again.';
+    }
+    history.setPromptOverride(key(origin), prompt);
+    return 'Channel prompt saved. It will be used for the next chat request.';
+  }
+
+  async function onPromptCommand(origin) {
+    if (!canEditPrompt(origin)) return privateReply(origin, 'Only server administrators can manage prompts.');
+    const subcommand = origin.options.getSubcommand();
+    if (subcommand === 'reset') {
+      const removed = history.clearPromptOverride(key(origin));
+      return privateReply(origin, removed
+        ? 'Discord override removed. The next request will use the configured or inherited prompt.'
+        : 'This channel has no Discord prompt override.');
+    }
+    const current = activePrompt(origin);
+    if (subcommand === 'view') {
+      if (current.length <= 1850 && !current.includes('```')) {
+        return privateReply(origin, '**Current system prompt**\n```text\n' + current + '\n```');
+      }
+      return origin.reply({
+        ...payload('**Current system prompt**'), flags: MessageFlags.Ephemeral,
+        files: [{ attachment: Buffer.from(current, 'utf8'), name: 'system-prompt.txt' }],
+      });
+    }
+    if (subcommand !== 'edit') return;
+    const file = origin.options.getAttachment('file');
+    if (file) {
+      await origin.deferReply({ flags: MessageFlags.Ephemeral });
+      let text;
+      try {
+        text = await readTextAttachment(file, maxPromptBytes, AbortSignal.timeout(15000));
+      } catch {
+        return origin.editReply(payload('Could not read that file. Upload a UTF-8 .txt file up to 64 KiB.'));
+      }
+      return origin.editReply(payload(savePrompt(origin, current, text)));
+    }
+    if (current.length > modalPromptLength) {
+      return privateReply(origin, 'This prompt is too long for a form. Use /prompt view to download it, then upload a replacement with /prompt edit file.');
+    }
+    saveSession(origin.id, { type: 'prompt-edit', channel: key(origin), user: origin.user.id, current });
+    return origin.showModal(promptModal(origin.id, current));
+  }
+
+  async function onInteraction(origin) {
+    if (!permitted(origin)) return;
+    const channel = key(origin);
+    if (origin.isChatInputCommand()) {
+      switch (origin.commandName) {
+        case 'ping':
+          return privateReply(origin, `Online. Discord Gateway latency: ${Math.max(0, client.ws.ping)} ms.`);
+        case 'help':
+          return privateReply(origin, [
+            '**AI assistant**', 'Use /ask, /read, /search, or mention me. In configured AI channels, just send a message.',
+            'Right-click a message and choose Apps → Ask AI. Use Stop to cancel an active answer.',
+            'Use /reasoning to privately view the latest answer’s reasoning in this channel.',
+            'Attach PNG, JPEG, TXT, Markdown, CSV, JSON, DOCX, or a PDF with selectable text.',
+            'History is shared in this channel. The text model supports up to 1M tokens, subject to hosted endpoint limits.',
+          ].join('\n'));
+        case 'prompt':
+          return onPromptCommand(origin);
+        case 'reasoning':
+          return showReasoning(origin);
+        case 'reset':
+          if (!origin.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) {
+            return privateReply(origin, 'You need Manage Messages to clear this channel’s history.');
+          }
+          saveSession(origin.id, { type: 'reset', channel, user: origin.user.id });
+          return privateReply(origin, 'Clear the shared AI history for this channel?',
+            [row(button(`reset:${origin.id}`, 'Clear History', ButtonStyle.Danger))]);
+        case 'ask':
+          return runTurn(origin, { mode: 'ask', text: origin.options.getString('question', true).trim(),
+            attachment: origin.options.getAttachment('attachment') }, { interaction: true });
+        case 'read':
+          return runTurn(origin, { mode: 'read', url: origin.options.getString('url', true).trim(),
+            text: origin.options.getString('question')?.trim() || 'Summarize this source.',
+            includeBotQuote: true }, { interaction: true });
+        case 'search':
+          return runTurn(origin, { mode: 'search', text: origin.options.getString('query', true).trim() },
+            { interaction: true });
+        default:
+          return;
+      }
+    }
+    if (origin.isMessageContextMenuCommand() && origin.commandName === 'Ask AI') {
+      saveSession(origin.id, { type: 'target', channel, target: origin.targetMessage, user: origin.user.id });
+      return origin.showModal(questionModal(`ask-modal:${origin.id}`, 'Ask AI About This Message'));
+    }
+    if (!(origin.isButton() || origin.isModalSubmit() || origin.isStringSelectMenu())) return;
+    const [kind, id] = origin.customId.split(':');
+    if (kind === 'stop' && origin.isButton()) {
+      const task = active.get(id);
+      if (!task || task.channel !== channel || task.finishing || task.controller.signal.aborted) {
+        return privateReply(origin, 'This request has already finished.');
+      }
+      if (task.owner !== origin.user.id) return privateReply(origin, 'Only the requester can stop this answer.');
+      task.controller.abort();
+      return origin.deferUpdate();
+    }
+    if (kind === 'reset' && origin.isButton()) {
+      const session = getSession(id, channel, 'reset');
+      if (session?.user !== origin.user.id || !origin.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) {
+        return privateReply(origin, 'This confirmation has expired or you no longer have permission.');
+      }
+      if (active.values().some(task => task.channel === channel)) {
+        return privateReply(origin, 'Please wait for this channel’s active answers before clearing history.');
+      }
+      history.reset(channel);
+      for (const [entry, item] of sessions) if (item.channel === channel) sessions.delete(entry);
+      return origin.update(payload('Channel history cleared.'));
+    }
+    if (kind === 'sources' && origin.isStringSelectMenu()) {
+      const session = getSession(id, channel, 'answer');
+      const source = session?.sources[Number(origin.values[0])];
+      if (!source) return privateReply(origin, 'This source menu has expired.');
+      return privateReply(origin, splitMessage(`${sourceLine(source, Number(origin.values[0]))}\n\n${source.text.slice(0, 1100)}`)[0]);
+    }
+    if (kind === 'prompt-modal' && origin.isModalSubmit()) {
+      if (!canEditPrompt(origin)) return privateReply(origin, 'Only server administrators can manage prompts.');
+      const session = getSession(id, channel, 'prompt-edit');
+      if (session?.user !== origin.user.id) return privateReply(origin, 'This form has expired. Please open it again.');
+      sessions.delete(id);
+      const prompt = origin.fields.getTextInputValue('prompt');
+      if (prompt.length > modalPromptLength) return privateReply(origin, 'The prompt exceeds the form limit.');
+      return privateReply(origin, savePrompt(origin, session.current, prompt));
+    }
+    if (kind === 'ask-modal' && origin.isModalSubmit()) {
+      const session = getSession(id, channel, 'target');
+      if (session?.user !== origin.user.id) return privateReply(origin, 'This form has expired. Please open it again.');
+      sessions.delete(id);
+      const text = origin.fields.getTextInputValue('question').trim();
+      return runTurn(origin, { text, mode: 'ask' }, { interaction: true, target: session.target });
+    }
+  }
+
+  client.on('interactionCreate', origin => {
+    void onInteraction(origin).catch(async error => {
+      logFailure(error);
+      if (origin.deferred || origin.replied) return;
+      await privateReply(origin, 'Something went wrong. Please try again.').catch(logFailure);
+    });
+  });
+  client.on('messageCreate', message => {
+    if (!permitted(message) || message.author.bot || message.webhookId || message.system ||
+        (!message.mentions.users.has(client.user.id) && !autoChannels.has(message.channelId))) return;
+    const text = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim();
+    if (!text && !message.attachments.size && !message.reference?.messageId &&
+        !message.messageSnapshots?.size && !message.mentions.users.has(client.user.id)) return;
+    void runTurn(message, { text, mode: 'ask' }, { referencedId: message.reference?.messageId }).catch(logFailure);
+  });
+}

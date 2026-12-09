@@ -1,0 +1,590 @@
+import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
+import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { test } from 'node:test';
+import { ChannelType, Collection, MessageFlags, PermissionFlagsBits } from 'discord.js';
+import { createAssistant } from '../src/assistant.js';
+import { readAttachments } from '../src/attachments.js';
+import { commands } from '../src/commands.js';
+import { attachBot } from '../src/discord-bot.js';
+import { extractDocument } from '../src/documents.js';
+import { buildContext, openHistory } from '../src/history.js';
+import { previewEdits, splitMessage } from '../src/presentation.js';
+import { loadPrompts, reloadPrompts } from '../src/prompts.js';
+import { createProviders, ProviderError, publicUrl } from '../src/providers.js';
+
+const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
+const signal = () => new AbortController().signal;
+const count = text => text.length;
+
+test('each request uses its channel prompt, inherited thread prompt, or the default file', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'nim-prompts-'));
+  const history = await openHistory(':memory:');
+  t.after(async () => {
+    history.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await Promise.all([
+    writeFile(join(root, 'default.txt'), 'Default prompt.\n'),
+    writeFile(join(root, 'channel.txt'), 'Channel prompt with Vietnamese text: chào bạn.\n'),
+    writeFile(join(root, 'thread.txt'), 'Thread prompt.\n'),
+  ]);
+  const channel = '1566804908869427262';
+  const thread = '1566804908869427263';
+  const other = '1566804908869427264';
+  const settings = {
+    defaultFile: 'default.txt',
+    channels: { [channel]: 'channel.txt', [thread]: 'thread.txt' },
+  };
+  const getPrompt = loadPrompts(settings, root);
+  const seen = [];
+  const answerTurn = createAssistant({ config, history, count, getPrompt, providers: {
+    async generate({ messages }) {
+      seen.push(messages[0]);
+      return { content: 'Reply.', toolCalls: [] };
+    },
+  } });
+  for (const [channelId, parentChannelId] of [[other], [channel], [other, channel], [thread, channel]]) {
+    await answerTurn({
+      request: { channel: 'guild:' + channelId, channelId, parentChannelId, mode: 'ask', text: 'Hello', files: [] },
+      status() {}, reasoning() {}, signal: signal(),
+    });
+  }
+  assert.deepEqual(seen.map(({ role }) => role), ['system', 'system', 'system', 'system']);
+  assert.deepEqual(seen.map(({ content }) => content), [
+    'Default prompt.', 'Channel prompt with Vietnamese text: chào bạn.',
+    'Channel prompt with Vietnamese text: chào bạn.', 'Thread prompt.',
+  ]);
+  assert.throws(() => loadPrompts({ ...settings, channels: { [channel]: 'missing.txt' } }, root),
+    /Could not read the prompt file configured in prompts\.channels/);
+});
+
+test('saved prompt edits and channel mapping changes reload during the same bot run', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'nim-prompt-reload-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const channel = '1566804908869427262';
+  const settingsPath = join(root, 'config.json');
+  const defaultPath = join(root, 'system.txt');
+  const overridePath = join(root, 'channel.txt');
+  const saveSettings = channels => writeFile(settingsPath, JSON.stringify({
+    prompts: { defaultFile: 'system.txt', channels },
+  }));
+  await Promise.all([writeFile(defaultPath, 'First prompt.'), writeFile(overridePath, 'Channel prompt.'),
+    saveSettings({})]);
+  const errors = [];
+  const getPrompt = reloadPrompts(() => JSON.parse(readFileSync(settingsPath, 'utf8')).prompts, {
+    root, onError: error => errors.push(error.message),
+  });
+
+  assert.equal(getPrompt(channel), 'First prompt.');
+  await writeFile(defaultPath, 'Saved edit.');
+  assert.equal(getPrompt(channel), 'Saved edit.');
+  await saveSettings({ [channel]: 'channel.txt' });
+  assert.equal(getPrompt(channel), 'Channel prompt.');
+  await writeFile(overridePath, '');
+  assert.equal(getPrompt(channel), 'Channel prompt.');
+  assert.equal(getPrompt(channel), 'Channel prompt.');
+  assert.equal(errors.length, 1);
+  await writeFile(overridePath, 'Updated channel prompt.');
+  assert.equal(getPrompt(channel), 'Updated channel prompt.');
+  await writeFile(settingsPath, '{');
+  assert.equal(getPrompt(channel), 'Updated channel prompt.');
+  await saveSettings({});
+  assert.equal(getPrompt(channel), 'Saved edit.');
+});
+
+test('Discord administrators can privately view, edit, and reset a channel override', { timeout: 6000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'nim-discord-prompts-'));
+  const path = join(root, 'bot.sqlite');
+  const history = await openHistory(path);
+  t.after(async () => {
+    history.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const client = new EventEmitter();
+  client.user = { id: 'bot' };
+  await writeFile(join(root, 'system.txt'), 'Default prompt for the test server.');
+  const getFilePrompt = loadPrompts({ defaultFile: 'system.txt' }, root);
+  const getPrompt = (id, parentId) =>
+    getFilePrompt(id, parentId, channel => channel && history.getPromptOverride('guild:' + channel));
+  attachBot({ client, history, getPrompt, config: { ...config,
+    discord: { guildId: 'guild', autoReplyChannelIds: [] },
+  }, answerTurn: () => assert.fail('Managing prompts should not call the model.') });
+
+  function interact({ id, user = 'admin', admin = true, action, customId, text, channelId = 'channel' }) {
+    const replies = new EventEmitter();
+    const result = once(replies, 'result').then(([value]) => value);
+    client.emit('interactionCreate', {
+      id, guildId: 'guild', channelId, channel: { type: ChannelType.GuildText },
+      user: { id: user }, memberPermissions: { has: flag => admin && flag === PermissionFlagsBits.Administrator },
+      isChatInputCommand: () => !!action, commandName: 'prompt',
+      options: { getSubcommand: () => action, getAttachment: () => null },
+      isMessageContextMenuCommand: () => false, isButton: () => false,
+      isModalSubmit: () => !!customId, isStringSelectMenu: () => false,
+      customId, fields: { getTextInputValue: () => text },
+      reply: async message => replies.emit('result', message),
+      showModal: async modal => replies.emit('result', modal.toJSON()),
+    });
+    return result;
+  }
+  const view = await interact({ id: 'view-first', action: 'view' });
+  assert.equal(view.flags, MessageFlags.Ephemeral);
+  assert.match(view.content, /Default prompt for the test server/);
+  const denied = await interact({ id: 'denied', action: 'edit', admin: false });
+  assert.match(denied.content, /administrators/);
+  const modal = await interact({ id: 'edit', action: 'edit' });
+  assert.equal(modal.components[0].component.value, 'Default prompt for the test server.');
+  const rejected = await interact({ id: 'other', customId: modal.custom_id, text: 'Wrong channel.', channelId: 'other' });
+  assert.match(rejected.content, /expired/);
+  const saved = await interact({ id: 'submit', customId: modal.custom_id, text: '  A new channel prompt.  ' });
+  assert.equal(saved.flags, MessageFlags.Ephemeral);
+  assert.match(saved.content, /saved/);
+  assert.equal(getPrompt('channel'), 'A new channel prompt.');
+  assert.equal(getPrompt('thread', 'channel'), 'A new channel prompt.');
+  assert.equal(getPrompt('other'), getFilePrompt('other'));
+  const restarted = await openHistory(path);
+  assert.equal(restarted.getPromptOverride('guild:channel'), 'A new channel prompt.');
+  restarted.close();
+  const stale = await interact({ id: 'stale', action: 'edit' });
+  const cleared = await interact({ id: 'reset', action: 'reset' });
+  assert.match(cleared.content, /removed/);
+  const conflict = await interact({ id: 'late', customId: stale.custom_id, text: 'Stale replacement.' });
+  assert.match(conflict.content, /changed while you were editing/);
+  assert.equal(getPrompt('channel'), getFilePrompt('channel'));
+});
+
+test('NVIDIA SSE reads separate answer and reasoning deltas across chunk boundaries', async () => {
+  const pieces = [
+    'data: {"choices":[{"delta":{"reasoning_con',
+    'tent":"Compare sources."}}]}\r\n\r',
+    '\n: keepalive\n\ndata: {"choices":[{"delta":{"content":"Done"}}]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const piece of pieces) controller.enqueue(new TextEncoder().encode(piece));
+      controller.close();
+    },
+  });
+  const providers = createProviders({ NVIDIA_API_KEY: 'test-only' }, async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.stream, true);
+    assert.equal(body.reasoning_effort, 'high');
+    assert.equal(body.chat_template_kwargs.enable_thinking, true);
+    assert.equal(body.chat_template_kwargs.medium_effort, undefined);
+    return new Response(stream);
+  });
+  const deltas = [];
+  const answerDeltas = [];
+  const reply = await providers.generate({
+    model: config.models.chat, messages: [], maxTokens: 1000, signal: signal(),
+    onReasoning: delta => deltas.push(delta),
+    onAnswer: delta => answerDeltas.push(delta),
+  });
+  assert.deepEqual(reply, { content: 'Done', toolCalls: [] });
+  assert.deepEqual(deltas, ['Compare sources.']);
+  assert.deepEqual(answerDeltas, ['Done']);
+});
+
+test('native SSE tool deltas assemble by index and only reasoning reaches the preview', async () => {
+  const events = [
+    { delta: { reasoning_content: 'I should check the web.' } },
+    { delta: { tool_calls: [{ index: 0, id: 'call_search', type: 'function',
+      function: { name: 'search_web', arguments: '{"query":' } }] } },
+    { delta: { tool_calls: [{ index: 0, function: { arguments: '"current release"}' } }] } },
+    { delta: {}, finish_reason: 'tool_calls' },
+  ];
+  const sse = events.map(choice => 'data: ' + JSON.stringify({ choices: [choice] }) + '\n\n').join('') +
+    'data: [DONE]\n\n';
+  const tools = [{ type: 'function', function: { name: 'search_web' } }];
+  const providers = createProviders({}, async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body.tools, tools);
+    assert.equal(body.tool_choice, 'auto');
+    assert.equal(body.chat_template_kwargs.force_nonempty_content, true);
+    return new Response(sse);
+  });
+  const reasoning = [];
+  const answer = await providers.generate({
+    tools, signal: signal(), onReasoning: delta => reasoning.push(delta),
+    onAnswer: () => assert.fail('Tool deltas must stay out of the answer preview.'),
+  });
+  assert.equal(answer.content, '');
+  assert.deepEqual(answer.toolCalls, [{
+    id: 'call_search', type: 'function', function: { name: 'search_web', arguments: '{"query":"current release"}' },
+  }]);
+  assert.deepEqual(reasoning, ['I should check the web.']);
+});
+
+test('NVIDIA classifies rate limits and context errors without exposing error bodies', async () => {
+  for (const [status, contextLength] of [[429, false], [400, true]]) {
+    const providers = createProviders({}, async () => Response.json({
+      error: { message: 'maximum context length', code: 'example' },
+    }, { status }));
+    await assert.rejects(providers.generate({ signal: signal() }), error =>
+      error.status === status && error.contextLength === contextLength && !error.message.includes('maximum'));
+  }
+});
+
+test('preview coalesces reasoning edits, clears tool stages, and never edits after closing', async () => {
+  const edits = [];
+  const preview = previewEdits({ edit: async text => edits.push(text), interval: 20 });
+  preview.reasoning('x'.repeat(1200));
+  preview.reasoning('new');
+  await sleep(45);
+  assert.equal(edits.length, 1);
+  assert.match(edits[0], /x{997}new/);
+  preview.status('Reading the page…');
+  await sleep(45);
+  assert.equal(edits[1], '**Reading the page…**');
+  await preview.close();
+  preview.reasoning('late');
+  await sleep(30);
+  assert.equal(edits.length, 2);
+});
+
+test('oversized fenced code stays fenced and fits Discord messages', () => {
+  const chunks = splitMessage('Intro\n```js\n' + 'const text = "🙂";\n'.repeat(400) + '```\nEnd');
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 2000);
+    assert.equal((chunk.match(/```/g) ?? []).length % 2, 0);
+  }
+  assert.match(chunks.at(-1), /End$/);
+  const emoji = '<a:wave:123456789012345678>';
+  assert.ok(splitMessage('x'.repeat(1890) + emoji + ' 👍').some(chunk => chunk.includes(emoji)));
+});
+
+test('SQLite survives restarts, deduplicates turns, and drops older history near one million tokens', async t => {
+  const path = await mkdtemp(join(tmpdir(), 'nim-discord-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  const db = join(path, 'context.sqlite');
+  let history = await openHistory(db);
+  history.save('guild:channel', '1', 'old', 'old reply', [], 200000);
+  const trace = { text: 'Consider the context.', truncated: true, url: 'https://discord.com/channels/guild/channel/reply' };
+  history.saveReply('guild:channel', '2', { input: 'new', answer: 'new reply', stored: [], tokens: 798000 }, trace);
+  history.saveReply('guild:channel', '2', { input: 'duplicate', answer: 'duplicate reply', stored: [], tokens: 5 },
+    { ...trace, text: 'Duplicate trace.' });
+  history.save('guild:thread', '3', 'thread', 'thread reply', [], 30);
+  history.close();
+  history = await openHistory(db);
+  const context = buildContext({
+    history, channel: 'guild:channel', system: 'system', input: 'follow-up', count, limits: config.limits,
+  });
+  assert.deepEqual(context.messages.map(message => message.content), ['system', 'new', 'new reply', 'follow-up']);
+  assert.deepEqual({ ...history.getReasoning('guild:channel') }, { ...trace, truncated: 1 });
+  assert.equal(history.getReasoning('guild:thread'), undefined);
+  history.reset('guild:channel');
+  assert.equal(history.getReasoning('guild:channel'), undefined);
+  assert.equal(history.has('guild:channel', '2'), false);
+  assert.equal(history.has('guild:thread', '3'), true);
+  history.close();
+});
+
+test('the assistant extracts a link, retains its source, and retries with shorter history', async t => {
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  history.save('channel', 'prior', 'previous question', 'previous reply', [], 325000);
+  const requests = [];
+  const answerTurn = createAssistant({ config, history, count, validateUrl: async value => value,
+    providers: {
+      extract: async urls => ({ results: [{ url: urls[0], raw_content: 'The item is blue.' }] }),
+      async generate(settings) {
+        requests.push(settings.messages);
+        if (requests.length === 1) throw new ProviderError('NVIDIA', 400, 'maximum context length');
+        return { content: 'The item is blue [1].', toolCalls: [] };
+      },
+    },
+  });
+  const reply = await answerTurn({
+    request: { mode: 'read', channel: 'channel', text: 'What color?', url: 'https://example.org/test', files: [] },
+    signal: signal(), status() {}, reasoning() {},
+  });
+  assert.equal(reply.sources[0].url, 'https://example.org/test');
+  assert.match(reply.input, /The item is blue/);
+  assert.equal(requests[0].length, 4);
+  assert.equal(requests[1].length, 2);
+});
+
+test('native tools search, read a result and inspect an attachment before streaming the answer', async t => {
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  let calls = 0;
+  let searches = 0;
+  let reads = 0;
+  let vision = 0;
+  const streamed = [];
+  const url = 'https://example.org/release';
+  const file = { name: 'sign.png', url: 'https://cdn.discordapp.com/attachments/1/2/sign.png', size: 100 };
+  const toolCall = (id, name, args) => ({
+    id, type: 'function', function: { name, arguments: JSON.stringify(args) },
+  });
+  const answerTurn = createAssistant({ config, history, count, validateUrl: async candidate => candidate, providers: {
+    async search(query) {
+      searches++;
+      assert.equal(query, 'current release');
+      history.save('channel', 'parallel-request', 'A separate question.', 'A separate answer.', [], 100);
+      return [{ url, content: 'Version 2 is released.' }];
+    },
+    async extract(urls) {
+      reads++;
+      assert.deepEqual(urls, [url]);
+      return { results: [{ url, raw_content: 'Release notes: Version 2 is generally available.' }] };
+    },
+    async generate({ model, tools, messages, onAnswer }) {
+      if (model === config.models.vision) {
+        vision++;
+        assert.equal(messages[1].content[1].image_url.url, file.url);
+        return { content: 'The attached sign says EXIT.', toolCalls: [] };
+      }
+      if (++calls === 1) {
+        assert.deepEqual(tools.map(tool => tool.function.name), ['search_web', 'read_links', 'inspect_images']);
+        return { content: '', toolCalls: [toolCall('search', 'search_web', { query: 'current release' })] };
+      }
+      assert.equal(messages[3].role, 'tool');
+      assert.ok(messages.every(message => !message.content?.includes('A separate answer.')));
+      assert.equal(messages[3].tool_call_id, 'search');
+      assert.match(messages[3].content, /Version 2 is released/);
+      if (calls === 2) {
+        return { content: '', toolCalls: [
+          toolCall('read', 'read_links', { urls: [url, 'https://not-offered.example.org/'] }),
+          toolCall('image', 'inspect_images', { indices: [1] }),
+          toolCall('duplicate', 'search_web', { query: 'a repeat' }),
+        ] };
+      }
+      assert.deepEqual(messages.slice(-3).map(message => message.tool_call_id), ['read', 'image', 'duplicate']);
+      assert.match(messages.at(-3).content, /generally available/);
+      assert.match(messages.at(-2).content, /EXIT/);
+      assert.match(messages.at(-1).content, /already attempted/);
+      onAnswer('Version 2');
+      onAnswer(' is available [1].');
+      return { content: 'Version 2 is available [1].', toolCalls: [] };
+    },
+  } });
+  const reply = await answerTurn({
+    request: { channel: 'channel', text: 'What just shipped? What does the sign say?', mode: 'ask', files: [file] },
+    status() {}, reasoning() {}, signal: signal(), answerDelta: delta => streamed.push(delta),
+  });
+  assert.equal(searches, 1);
+  assert.equal(reads, 1);
+  assert.equal(vision, 1);
+  assert.equal(reply.answer, 'Version 2 is available [1].');
+  assert.equal(reply.sources.length, 1);
+  assert.deepEqual(streamed, ['Version 2', ' is available [1].']);
+  assert.match(reply.input, /EXIT/);
+  assert.doesNotMatch(reply.input, /tool_calls|cdn\.discordapp\.com/);
+});
+
+test('public URL checks reject internal and private destinations', async () => {
+  const resolve = async () => [{ address: '127.0.0.1' }];
+  assert.equal(await publicUrl('file:///example', signal(), resolve), null);
+  assert.equal(await publicUrl('http://127.0.0.1/', signal(), resolve), null);
+  assert.equal(await publicUrl('https://example.org', signal(), resolve), null);
+  assert.equal(await publicUrl('https://example.org/a#anchor', signal(),
+    async () => [{ address: '93.184.216.34' }]), 'https://example.org/a');
+});
+
+function pdfFixture() {
+  const page = 'BT /F1 18 Tf 36 200 Td (Readable PDF) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${page.length} >>\nstream\n${page}\nendstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map(offset =>
+    `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`;
+  pdf += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(pdf);
+}
+
+test('local document workers extract text from PDF and DOCX', async () => {
+  const JSZip = createRequire(import.meta.resolve('mammoth'))('jszip');
+  const docx = new JSZip();
+  docx.file('word/document.xml',
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Readable DOCX</w:t></w:r></w:p></w:body></w:document>');
+  const [pdf, word] = await Promise.all([
+    extractDocument(pdfFixture(), '.pdf', config.limits, signal()),
+    extractDocument(await docx.generateAsync({ type: 'uint8array' }), '.docx', config.limits, signal()),
+  ]);
+  assert.match(pdf.text ?? pdf.error, /Readable PDF/);
+  assert.match(word.text ?? word.error, /Readable DOCX/);
+});
+
+test('image attachments use the vision model and pass its observations to the turn', async () => {
+  const url = 'https://cdn.discordapp.com/attachments/123/456/sign.png?ex=example';
+  const result = await readAttachments({
+    files: [
+      { name: 'sign.png', url, size: 1000 },
+      { name: 'private.png', url: 'https://example.org/attachments/secret.png', size: 1000 },
+    ],
+    question: 'What does the sign say?', config, signal: signal(), status() {}, reasoning() {},
+    providers: { async generate({ model, messages }) {
+      assert.equal(model, config.models.vision);
+      assert.equal(messages[1].content[1].image_url.url, url);
+      return { content: 'The sign says EXIT.', toolCalls: [] };
+    } },
+  });
+  assert.deepEqual(result.evidence, [{ name: 'sign.png', text: 'The sign says EXIT.' }]);
+  assert.match(result.notes[0], /private\.png: Could not read/);
+});
+
+test('Discord streams reasoning and the answer before completion in the same reply', { timeout: 12000 }, async t => {
+  const client = new EventEmitter();
+  client.user = { id: 'bot' };
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  const stages = new EventEmitter();
+  const finished = once(stages, 'finished');
+  const shown = once(stages, 'preview');
+  const shownPartial = once(stages, 'partial');
+  const updates = [];
+  attachBot({
+    client, history, config: { ...config, discord: { guildId: 'guild', autoReplyChannelIds: [] } },
+    async answerTurn({ request, reasoning, answerDelta }) {
+      assert.deepEqual(request.discordEmojis, ['<a:wave:123456789012345678>']);
+      reasoning('Compare the evidence.');
+      await shown;
+      reasoning('\n' + 'More evidence.\n'.repeat(160) + 'End of reasoning.');
+      answerDelta('Final');
+      await shownPartial;
+      answerDelta(' answer.');
+      return { answer: 'Final answer.', sources: [], warnings: [], input: 'prompt', stored: [], tokens: 40 };
+    },
+  });
+  client.emit('messageCreate', {
+    id: 'reply', guildId: 'guild', channelId: 'channel', content: '<@bot> Hello',
+    channel: { type: ChannelType.GuildText },
+    guild: { members: { me: null }, emojis: { cache: new Collection([
+      ['1', { available: true, name: 'wave', roles: { cache: new Collection() },
+        toString: () => '<a:wave:123456789012345678>' }],
+      ['2', { available: false, name: 'hidden' }],
+    ]) } },
+    author: { id: 'owner', username: 'Test' }, mentions: { users: new Set(['bot']) }, attachments: new Map(),
+    reply: async original => {
+      updates.push(original);
+      return { edit: async update => {
+        updates.push(update);
+        if (update.content.includes('Compare the evidence.')) stages.emit('preview');
+        if (update.content === 'Final') stages.emit('partial');
+        if (update.content === 'Final answer.') stages.emit('finished');
+        return { url: 'https://discord.com/channels/guild/channel/answer' };
+      } };
+    },
+  });
+  await finished;
+  assert.equal(updates.length, 4);
+  assert.match(updates[0].content, /Thinking/);
+  assert.equal(updates[1].content, '**Thinking…**\nCompare the evidence.');
+  assert.equal(updates[2].content, 'Final');
+  assert.equal(updates[3].content, 'Final answer.');
+  assert.deepEqual(updates[3].components, []);
+  assert.deepEqual(updates[3].allowedMentions.parse, []);
+  await sleep(0);
+  assert.equal(history.has('guild:channel', 'reply'), true);
+  async function showReasoning(channelId) {
+    const parts = [];
+    const response = once(stages, 'reasoningCommand');
+    client.emit('interactionCreate', {
+      guildId: 'guild', channelId, channel: { type: ChannelType.GuildText },
+      isChatInputCommand: () => true, commandName: 'reasoning',
+      reply: async message => {
+        parts.push(message);
+        stages.emit('reasoningCommand');
+      },
+      followUp: async message => parts.push(message),
+    });
+    await response;
+    await sleep(0);
+    return parts;
+  }
+  const parts = await showReasoning('channel');
+  const [result] = parts;
+  assert.match(result.content, /Compare the evidence/);
+  assert.match(result.content, /discord\.com\/channels\/guild\/channel\/answer/);
+  assert.equal(parts.length, 2);
+  assert.match(parts.at(-1).content, /End of reasoning\.$/);
+  for (const part of parts) {
+    assert.ok(part.flags & MessageFlags.Ephemeral);
+    assert.ok(part.content.length <= 2000);
+    assert.equal(part.files, undefined);
+  }
+  assert.match((await showReasoning('other-channel'))[0].content, /No reasoning is available/);
+});
+
+test('two Discord requests run in one channel and Stop cancels only its matching reply', { timeout: 8000 }, async t => {
+  assert.equal(commands.length, 9);
+  const client = new EventEmitter();
+  client.user = { id: 'bot' };
+  const channel = { type: ChannelType.GuildText };
+  const events = new EventEmitter();
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  const secondCanFinish = once(events, 'releaseSecond');
+  attachBot({ client, history, config: { ...config, discord: { guildId: 'guild', autoReplyChannelIds: ['channel'] } },
+    async answerTurn({ signal: abort, request }) {
+      events.emit('running', request.text);
+      if (request.text === 'Second question') {
+        await secondCanFinish;
+        assert.equal(abort.aborted, false);
+        return { answer: 'Second answer.', sources: [], warnings: [], input: 'Second prompt.', stored: [], tokens: 40 };
+      }
+      await sleep(5000, null, { signal: abort });
+      assert.fail('The request should be stopped before completion.');
+    },
+  });
+  const stopped = once(events, 'stopped');
+  const finished = once(events, 'finished');
+  const message = (id, owner, content) => ({
+    id, guildId: 'guild', channelId: 'channel', channel, content,
+    author: { id: owner, username: 'Test' }, mentions: { users: new Set() }, attachments: new Map(),
+    reply: async first => {
+      if (id === 'third') return events.emit('busy', first);
+      assert.match(first.content, /Thinking/);
+      return { edit: async update => {
+        if (id === 'request' && update.content === 'Stopped.') events.emit('stopped', update);
+        if (id === 'second' && update.content === 'Second answer.') events.emit('finished');
+      } };
+    },
+  });
+  const firstRunning = once(events, 'running');
+  client.emit('messageCreate', message('request', 'owner', 'First question'));
+  assert.deepEqual(await firstRunning, ['First question']);
+  const secondRunning = once(events, 'running');
+  client.emit('messageCreate', message('second', 'another-user', 'Second question'));
+  assert.deepEqual(await secondRunning, ['Second question']);
+  const busy = once(events, 'busy');
+  client.emit('messageCreate', message('third', 'third-user', 'Third question'));
+  assert.match((await busy)[0].content, /busy/);
+  const clicked = user => ({
+    channelId: 'channel', guildId: 'guild', channel, user: { id: user }, customId: 'stop:request',
+    isChatInputCommand: () => false, isMessageContextMenuCommand: () => false, isButton: () => true,
+    reply: async response => events.emit('denied', response), deferUpdate: async () => {},
+  });
+  const denied = once(events, 'denied');
+  client.emit('interactionCreate', clicked('another-user'));
+  assert.match((await denied)[0].content, /Only the requester/);
+  client.emit('interactionCreate', clicked('owner'));
+  assert.deepEqual((await stopped)[0].components, []);
+  assert.equal(history.has('guild:channel', 'request'), false);
+  const expired = once(events, 'denied');
+  client.emit('interactionCreate', clicked('owner'));
+  assert.match((await expired)[0].content, /already finished/);
+  events.emit('releaseSecond');
+  await finished;
+  await sleep(0);
+  assert.equal(history.has('guild:channel', 'second'), true);
+});
