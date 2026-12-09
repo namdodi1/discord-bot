@@ -7,24 +7,25 @@ A Discord AI bot for a private test server. It replies in Vietnamese by default.
 1. Install Node.js 24.17 or newer and run `npm ci` in this directory.
 2. In the Discord Developer Portal, find your application ID and enable **Message Content Intent** under **Bot**. Install the app in your test server using the **bot** and **applications.commands** scopes. Give the bot **View Channel**, **Send Messages**, **Read Message History**, and **Send Messages in Threads** where applicable.
 3. In `config.json`, set `discord.applicationId` and `discord.guildId` as strings. Optionally add channel IDs to `autoReplyChannelIds`. An empty list enables slash commands and mentions without automatic replies to ordinary messages. Add thread IDs explicitly if they should receive automatic replies.
-4. Revoke the four credentials previously pasted into chat. In your editor, create or update `%USERPROFILE%\.config\nvidia\agent.env` outside this project. Use the file's Windows Security properties to restrict access to your account. Add one entry for each required name.
+4. Create or copy `agent.env` beside `package.json`. Git ignores `agent.env`. Add one entry for each required name.
 
 ```dotenv
-NVIDIA_API_KEY='<your replacement NVIDIA key>'
-TAVILY_API_KEY='<your replacement Tavily key>'
-DISCORD_BOT_TOKEN='<your replacement Discord token>'
+NVIDIA_API_KEY='<your NVIDIA key>'
+TAVILY_API_KEY='<your Tavily key>'
+DISCORD_BOT_TOKEN='<your Discord bot token>'
 ```
 
-For a different location, set only the path in PowerShell.
+For a different location, set `DISCORD_AI_SECRET_FILE` in the shell that starts the bot.
 
 ```powershell
 $env:DISCORD_AI_SECRET_FILE = 'C:\path\outside\the\project\agent.env'
 ```
 
 ```powershell
-npm run register
 npm start
 ```
+
+Run `npm run register` before starting if you need to register the commands for a new Discord application or server.
 
 Startup downloads the pinned public NVIDIA tokenizer files from Hugging Face. The SQLite database defaults to `data/chat.sqlite`. It stores conversation content, extracted text, sources, and the latest reasoning for each channel or thread. The latest reasoning survives bot restarts, and clearing channel history with `/reset` also clears its saved reasoning. The live reasoning preview is visible in the channel. Replies support Discord Markdown, Unicode emoji, and available custom server emoji.
 

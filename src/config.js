@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -56,13 +55,12 @@ export function loadConfig({ register = false } = {}) {
   return { ...config, databasePath: resolve(root, databasePath) };
 }
 
-export function loadSecrets(names, path = process.env.DISCORD_AI_SECRET_FILE ||
-  join(homedir(), '.config', 'nvidia', 'agent.env')) {
+export function loadSecrets(names, path = process.env.DISCORD_AI_SECRET_FILE || join(root, 'agent.env')) {
   let values;
   try {
     values = parseEnv(readFileSync(path, 'utf8'));
   } catch {
-    throw new Error('Could not read the external secret file. See README.md.');
+    throw new Error('Could not read the secret file. Place agent.env beside package.json or set DISCORD_AI_SECRET_FILE.');
   }
   const missing = names.filter(name => !values[name]?.trim() ||
     /^(?:<|your[_ -]|replace[_ -]|change[_ -]|placeholder)/i.test(values[name].trim()));
