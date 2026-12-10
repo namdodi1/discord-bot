@@ -12,7 +12,7 @@ export const commands = [
   command('read', 'Read and ask about a public URL or a Discord message')
     .addStringOption(option => option.setName('url').setDescription('The URL to read').setMaxLength(1500).setRequired(true))
     .addStringOption(question),
-  command('search', 'Search the web and get an answer with sources')
+  command('search', 'Search the web and get an answer')
     .addStringOption(option => option.setName('query').setDescription('The web search query').setMaxLength(400).setRequired(true)),
   command('reasoning', 'Privately view the reasoning for the latest answer in this channel'),
   command('reset', 'Clear the shared AI history for this channel')

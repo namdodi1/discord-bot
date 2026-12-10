@@ -64,6 +64,7 @@ export function createAssistant({ config, providers, history, count, validateUrl
       system += '\n\nFormat replies for Discord. Use Discord Markdown when useful: bold, italics, headings, lists, quotes, links, spoiler tags, and fenced code blocks for code. Use Unicode emoji where natural. For custom emoji, copy an exact tag from this list outside of code spans: ' +
         JSON.stringify(discordEmojis) + '. Do not invent custom emoji tags.';
     }
+    system += '\n\nUse retrieved material to answer. Omit citations, citation numbers such as [1], and source lists from the reply. Include links when they are requested as part of the answer.';
     const contextHistory = history.snapshot(channel);
     const warnings = [...(request.warnings ?? [])];
     const urls = mode === 'search' ? [] :

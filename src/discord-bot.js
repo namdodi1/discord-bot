@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, LabelBuilder, MessageFlags, ModalBuilder,
-  PermissionFlagsBits, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
+  PermissionFlagsBits, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { findUrls } from './assistant.js';
 import { readTextAttachment } from './attachments.js';
@@ -57,23 +57,8 @@ function promptModal(id, value) {
     ));
 }
 
-function sourceControls(id, sources) {
-  if (!sources.length) return [];
-  const options = sources.map((source, index) => ({
-    label: (source.title.trim() || 'Source').slice(0, 100), value: String(index),
-  }));
-  const menu = new StringSelectMenuBuilder().setCustomId(`sources:${id}`)
-    .setPlaceholder('Sources').addOptions(options);
-  return [row(menu)];
-}
-
-function sourceLine(source, index) {
-  const title = source.title.replace(/[\r\n<>]/g, ' ').trim();
-  return `[${source.index ?? index + 1}] ${title} — <${source.url.replaceAll('>', '%3E')}>`;
-}
-
-function textResult({ answer, warnings, sources }) {
-  return [answer, sources.length && `**Sources**\n${sources.map(sourceLine).join('\n')}`,
+function textResult({ answer, warnings }) {
+  return [answer,
     warnings.length && `**Unavailable or limited inputs**\n${warnings.map(note => '- ' + note).join('\n')}`,
   ].filter(Boolean).join('\n\n');
 }
@@ -252,8 +237,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
       signal.throwIfAborted();
       task.finishing = true;
       const [first, ...rest] = splitMessage(textResult(reply));
-      if (reply.sources.length) saveSession(origin.id, { type: 'answer', channel, sources: reply.sources });
-      const posted = await edit(first, sourceControls(origin.id, reply.sources));
+      const posted = await edit(first);
       delivered = true;
       for (const chunk of rest) await follow(chunk);
       history.saveReply(channel, origin.id, reply, {
@@ -374,7 +358,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
       saveSession(origin.id, { type: 'target', channel, target: origin.targetMessage, user: origin.user.id });
       return origin.showModal(questionModal(`ask-modal:${origin.id}`, 'Ask AI About This Message'));
     }
-    if (!(origin.isButton() || origin.isModalSubmit() || origin.isStringSelectMenu())) return;
+    if (!(origin.isButton() || origin.isModalSubmit())) return;
     const [kind, id] = origin.customId.split(':');
     if (kind === 'stop' && origin.isButton()) {
       const task = active.get(id);
@@ -396,12 +380,6 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
       history.reset(channel);
       for (const [entry, item] of sessions) if (item.channel === channel) sessions.delete(entry);
       return origin.update(payload('Channel history cleared.'));
-    }
-    if (kind === 'sources' && origin.isStringSelectMenu()) {
-      const session = getSession(id, channel, 'answer');
-      const source = session?.sources[Number(origin.values[0])];
-      if (!source) return privateReply(origin, 'This source menu has expired.');
-      return privateReply(origin, splitMessage(`${sourceLine(source, Number(origin.values[0]))}\n\n${source.text.slice(0, 1100)}`)[0]);
     }
     if (kind === 'prompt-modal' && origin.isModalSubmit()) {
       if (!canEditPrompt(origin)) return privateReply(origin, 'Only server administrators can manage prompts.');

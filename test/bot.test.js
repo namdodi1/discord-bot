@@ -56,10 +56,11 @@ test('each request uses its channel prompt, inherited thread prompt, or the defa
     });
   }
   assert.deepEqual(seen.map(({ role }) => role), ['system', 'system', 'system', 'system']);
-  assert.deepEqual(seen.map(({ content }) => content), [
+  assert.deepEqual(seen.map(({ content }) => content.split('\n\n')[0]), [
     'Default prompt.', 'Channel prompt with Vietnamese text: chào bạn.',
     'Channel prompt with Vietnamese text: chào bạn.', 'Thread prompt.',
   ]);
+  for (const { content } of seen) assert.match(content, /Omit citations/);
   assert.throws(() => loadPrompts({ ...settings, channels: { [channel]: 'missing.txt' } }, root),
     /Could not read the prompt file configured in prompts\.channels/);
 });
@@ -462,7 +463,8 @@ test('Discord streams reasoning and the answer before completion in the same rep
       answerDelta('Final');
       await shownPartial;
       answerDelta(' answer.');
-      return { answer: 'Final answer.', sources: [], warnings: [], input: 'prompt', stored: [], tokens: 40 };
+      const sources = [{ title: 'Example', url: 'https://example.org/test', text: 'Evidence.' }];
+      return { answer: 'Final answer.', sources, warnings: [], input: 'prompt', stored: sources, tokens: 40 };
     },
   });
   client.emit('messageCreate', {

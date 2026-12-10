@@ -58,14 +58,14 @@ Server administrators can run `/prompt view` to view the effective prompt privat
 | --- | --- |
 | `/ask` | Ask a question with an optional image or document. |
 | `/read` | Read a public URL or same-channel Discord message link. Add a question or get a summary. |
-| `/search` | Search the web and get an answer with sources. |
+| `/search` | Search the web and get an answer. |
 | `/reasoning` | Privately view the reasoning for the latest answer in this channel or thread. |
 | `/reset` | Clear the current channel or thread's context after private confirmation. Requires Manage Messages. |
 | `/prompt` | View, edit, or reset the current channel's prompt privately. Requires Administrator. |
 | `/help` | Show the available commands and supported inputs. |
 | `/ping` | Show the Discord Gateway latency. |
 
-Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. The **Sources** menu is available for 15 minutes after a sourced reply. Supported attachments include PNG, JPEG, TXT, Markdown, CSV, JSON, DOCX, and PDFs with selectable text. Send pages from scanned PDFs as images.
+Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. Supported attachments include PNG, JPEG, TXT, Markdown, CSV, JSON, DOCX, and PDFs with selectable text. Send pages from scanned PDFs as images.
 
 NVIDIA publishes a model window of up to 1M tokens for the text model and a separate 262K hosted window for the vision model. The text budget includes history, source material, and room for output. Hosted trial requests remain subject to NVIDIA's request limits and the account's availability. Tavily handles web extraction and search under your account's credits.
 
