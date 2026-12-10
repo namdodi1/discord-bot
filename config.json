@@ -22,7 +22,6 @@
     "cooldownMs": 10000,
     "attachments": 4,
     "attachmentBytes": 10485760,
-    "pdfPages": 50,
     "documentCharacters": 100000,
     "links": 3
   }

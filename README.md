@@ -65,7 +65,7 @@ Server administrators can run `/prompt view` to view the effective prompt privat
 | `/help` | Show the available commands and supported inputs. |
 | `/ping` | Show the Discord Gateway latency. |
 
-Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. Supported attachments include PNG, JPEG, TXT, Markdown, CSV, JSON, DOCX, and PDFs with selectable text. Send pages from scanned PDFs as images.
+Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. Supported attachments include PNG, JPEG, TXT, Markdown, CSV, JSON, and DOCX. Send PDF pages as PNG or JPEG images.
 
 NVIDIA publishes a model window of up to 1M tokens for the text model and a separate 262K hosted window for the vision model. The text budget includes history, source material, and room for output. Hosted trial requests remain subject to NVIDIA's request limits and the account's availability. Tavily handles web extraction and search under your account's credits.
 
@@ -77,4 +77,4 @@ Chat uses NVIDIA's native function calling to choose web search, link reading, o
 
 ## Verification
 
-Run `npm test` for offline tests. For live verification, register the commands in the private test server, then test a mention, an ordinary message in an enabled channel, and `/ask`. Check that a reasoning preview edits in place and becomes the final answer. Next try a PNG through **Ask AI**, a text PDF or DOCX, `/read` followed by a question about the source, and `/search`. Restart the bot to verify memory, and check `/reset` in a separate test thread.
+Run `npm test` for offline tests. For live verification, register the commands in the private test server, then test a mention, an ordinary message in an enabled channel, and `/ask`. Check that a reasoning preview edits in place and becomes the final answer. Next try a PNG through **Ask AI**, a DOCX attachment, `/read` followed by a question about the source, and `/search`. Restart the bot to verify memory, and check `/reset` in a separate test thread.

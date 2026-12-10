@@ -12,7 +12,7 @@ import { createAssistant } from '../src/assistant.js';
 import { readAttachments } from '../src/attachments.js';
 import { commands } from '../src/commands.js';
 import { attachBot } from '../src/discord-bot.js';
-import { extractDocument } from '../src/documents.js';
+import { extractDocx } from '../src/documents.js';
 import { buildContext, openHistory } from '../src/history.js';
 import { previewEdits, splitMessage } from '../src/presentation.js';
 import { loadPrompts, reloadPrompts } from '../src/prompts.js';
@@ -390,39 +390,22 @@ test('public URL checks reject internal and private destinations', async () => {
     async () => [{ address: '93.184.216.34' }]), 'https://example.org/a');
 });
 
-function pdfFixture() {
-  const page = 'BT /F1 18 Tf 36 200 Td (Readable PDF) Tj ET';
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    `<< /Length ${page.length} >>\nstream\n${page}\nendstream`,
-  ];
-  let pdf = '%PDF-1.4\n';
-  const offsets = objects.map((object, index) => {
-    const offset = pdf.length;
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map(offset =>
-    `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`;
-  pdf += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new TextEncoder().encode(pdf);
-}
-
-test('local document workers extract text from PDF and DOCX', async () => {
+test('the local document worker extracts text from DOCX', async () => {
   const JSZip = createRequire(import.meta.resolve('mammoth'))('jszip');
   const docx = new JSZip();
   docx.file('word/document.xml',
     '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Readable DOCX</w:t></w:r></w:p></w:body></w:document>');
-  const [pdf, word] = await Promise.all([
-    extractDocument(pdfFixture(), '.pdf', config.limits, signal()),
-    extractDocument(await docx.generateAsync({ type: 'uint8array' }), '.docx', config.limits, signal()),
-  ]);
-  assert.match(pdf.text ?? pdf.error, /Readable PDF/);
+  const word = await extractDocx(await docx.generateAsync({ type: 'uint8array' }), signal());
   assert.match(word.text ?? word.error, /Readable DOCX/);
+});
+
+test('PDF attachments are rejected before download', async () => {
+  const result = await readAttachments({
+    files: [{ name: 'example.pdf', size: 1000 }], config, signal: signal(),
+  });
+  assert.deepEqual(result, {
+    notes: ['example.pdf: unsupported type or attachment exceeds the size limit.'], evidence: [],
+  });
 });
 
 test('image attachments use the vision model and pass its observations to the turn', async () => {

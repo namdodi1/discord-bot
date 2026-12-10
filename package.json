@@ -14,7 +14,6 @@
     "discord.js": "14.28.1",
     "ipaddr.js": "2.3.0",
     "mammoth": "1.13.1",
-    "pdfjs-dist": "6.5.438",
     "yauzl": "3.4.0"
   }
 }

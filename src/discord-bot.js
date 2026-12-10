@@ -326,7 +326,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
             '**AI assistant**', 'Use /ask, /read, /search, or mention me. In configured AI channels, just send a message.',
             'Right-click a message and choose Apps → Ask AI. Use Stop to cancel an active answer.',
             'Use /reasoning to privately view the latest answer’s reasoning in this channel.',
-            'Attach PNG, JPEG, TXT, Markdown, CSV, JSON, DOCX, or a PDF with selectable text.',
+            'Attach PNG, JPEG, TXT, Markdown, CSV, JSON, or DOCX.',
             'History is shared in this channel. The text model supports up to 1M tokens, subject to hosted endpoint limits.',
           ].join('\n'));
         case 'prompt':

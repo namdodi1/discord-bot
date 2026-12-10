@@ -1,7 +1,7 @@
 import { extname } from 'node:path';
-import { extractDocument } from './documents.js';
+import { extractDocx } from './documents.js';
 
-const types = new Set(['.txt', '.md', '.markdown', '.csv', '.json', '.pdf', '.docx', '.png', '.jpg', '.jpeg']);
+const types = new Set(['.txt', '.md', '.markdown', '.csv', '.json', '.docx', '.png', '.jpg', '.jpeg']);
 const imageTypes = new Set(['.png', '.jpg', '.jpeg']);
 
 export function isImageAttachment(file) {
@@ -74,15 +74,15 @@ export async function readAttachments({ files, question, providers, config, sign
       } else {
         const bytes = await download(url, limits.attachmentBytes,
           AbortSignal.any([signal, AbortSignal.timeout(15000)]));
-        result = ['.pdf', '.docx'].includes(extension)
-          ? await extractDocument(bytes, extension, limits, signal)
+        result = extension === '.docx'
+          ? await extractDocx(bytes, signal)
           : { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim() };
       }
       if (!result.text) {
         notes.push(`${name}: ${result.error ?? 'No readable text found.'}`);
         continue;
       }
-      if (result.truncated || result.text.length > limits.documentCharacters) {
+      if (result.text.length > limits.documentCharacters) {
         notes.push(`${name}: only the first portion was read.`);
       }
       evidence.push({ name, text: result.text.slice(0, limits.documentCharacters) });

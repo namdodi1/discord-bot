@@ -1,32 +1,5 @@
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
-async function readPdf(bytes, limits) {
-  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const task = getDocument({
-    data: bytes, disableFontFace: true, useSystemFonts: false, stopAtErrors: true,
-  });
-  try {
-    const pdf = await task.promise;
-    const pages = [];
-    let characters = 0;
-    const count = Math.min(pdf.numPages, limits.pdfPages);
-    for (let pageNumber = 1; pageNumber <= count && characters < limits.documentCharacters; pageNumber++) {
-      const page = await pdf.getPage(pageNumber);
-      const { items } = await page.getTextContent();
-      const text = items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : ' ')).join('').trim();
-      if (text) {
-        pages.push(`Page ${pageNumber}\n${text}`);
-        characters += text.length;
-      }
-      page.cleanup();
-    }
-    if (!pages.length) return { error: 'No text layer found. Upload the pages as PNG or JPEG images.' };
-    return { text: pages.join('\n\n'), truncated: pdf.numPages > count };
-  } finally {
-    await task.destroy();
-  }
-}
-
 async function readDocx(bytes) {
   const [{ default: zip }, { default: mammoth }] = await Promise.all([
     import('yauzl'), import('mammoth'),
@@ -49,20 +22,18 @@ async function readDocx(bytes) {
 
 if (!isMainThread) {
   try {
-    const { bytes, limits, extension } = workerData;
-    const result = extension === '.pdf' ? await readPdf(bytes, limits) : await readDocx(bytes);
-    parentPort.postMessage(result);
+    parentPort.postMessage(await readDocx(workerData));
   } catch {
     parentPort.postMessage({ error: 'Could not parse this document.' });
   }
 }
 
-export function extractDocument(bytes, extension, limits, signal) {
+export function extractDocx(bytes, signal) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
   deadline.throwIfAborted();
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL(import.meta.url), {
-      workerData: { bytes, extension, limits }, stdout: true, stderr: true,
+      workerData: bytes, stdout: true, stderr: true,
       execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 192, stackSizeMb: 4 },
     });
     worker.stdout.resume();

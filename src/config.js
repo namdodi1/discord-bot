@@ -40,7 +40,7 @@ export function loadConfig({ register = false } = {}) {
   const bounds = {
     contextTokens: [1024, 1000000], completionTokens: [256, 32768],
     timeoutMs: [1000, 240000], concurrentTurns: [1, 10], cooldownMs: [0, 60000],
-    attachments: [1, 4], attachmentBytes: [1, 10485760], pdfPages: [1, 50],
+    attachments: [1, 4], attachmentBytes: [1, 10485760],
     documentCharacters: [1, 100000], links: [1, 3],
   };
   for (const [name, [min, max]] of Object.entries(bounds)) {
