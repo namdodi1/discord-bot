@@ -157,9 +157,19 @@ async function openDelivery(origin, interaction) {
     async fail(content) {
       if (!sent) await finishNotice(content);
     },
-    async send(content) {
+    async send(content, imageUrl) {
       const chunks = splitMessage(content);
-      const posted = await edit(payload(chunks[0]));
+      let first = payload(chunks[0]);
+      if (imageUrl) first.embeds = [{ image: { url: imageUrl }, title: 'Mở ảnh', url: imageUrl }];
+      let posted;
+      try {
+        posted = await edit(first);
+      } catch (error) {
+        if (!imageUrl) throw error;
+        chunks.push(imageUrl);
+        first = payload(chunks[0]);
+        posted = await edit(first);
+      }
       sent = 1;
       try {
         while (sent < chunks.length) {
@@ -170,8 +180,8 @@ async function openDelivery(origin, interaction) {
         logFailure(error);
         const notice = `Chỉ gửi được ${sent}/${chunks.length} phần của câu trả lời.`;
         const marked = chunks[0] + '\n\n' + notice;
-        const update = marked.length <= 2000 ? payload(marked)
-          : { ...payload(chunks[0]), embeds: [{ description: notice }] };
+        const update = marked.length <= 2000 ? { ...first, content: marked }
+          : { ...first, embeds: [...(first.embeds ?? []), { description: notice }] };
         await edit(update).catch(logFailure);
       }
       return { sent, total: chunks.length, url: posted?.url };
@@ -276,7 +286,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
       await preview.close();
       signal.throwIfAborted();
       task.finishing = true;
-      const result = await delivery.send(textResult(reply));
+      const result = await delivery.send(textResult(reply), reply.imageUrl);
       if (result.sent !== result.total) return;
       history.saveReply(channel, origin.id, reply, {
         text: reasoning.trim(), truncated: reasoningTruncated, url: result.url,
@@ -363,6 +373,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
             '**AI assistant**', 'Use /ask, /read, /search, or mention me. In configured AI channels, just send a message.',
             'Right-click a message and choose Apps → Ask AI. Use Stop to cancel an active answer.',
             'Use /reasoning to privately view the latest answer’s reasoning in this channel.',
+            'Ask me to send a picture of a subject to see an image from the web.',
             'Attach PNG, JPEG, TXT, Markdown, CSV, JSON, or DOCX.',
             'Every chat request includes the full saved history of this channel or thread, subject to the AI service’s context limit.',
           ].join('\n'));

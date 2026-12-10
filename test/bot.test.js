@@ -395,6 +395,27 @@ test('the assistant extracts a link and includes the full chat history without a
   assert.deepEqual(requests[1], requests[0]);
 });
 
+test('an image request returns a public image alongside the caption', async t => {
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  const url = 'https://example.org/cat.jpg';
+  const answerTurn = createAssistant({ config, history, validateUrl: async candidate => candidate, providers: {
+    async searchImages(query) {
+      assert.equal(query, 'orange cat');
+      return ['file:///private', url];
+    },
+    async generate({ messages }) {
+      if (messages.at(-1).role === 'tool') return { content: 'Mèo cam đây!', toolCalls: [] };
+      return { content: '', toolCalls: [{ id: 'cat', type: 'function',
+        function: { name: 'send_image', arguments: JSON.stringify({ query: 'orange cat' }) } }] };
+    },
+  } });
+  const result = await answerTurn({ request: { channel: 'channel', mode: 'ask', text: 'Gửi ảnh mèo cam', files: [] },
+    signal: signal(), status() {} });
+  assert.equal(result.imageUrl, url);
+  assert.equal(result.answer, 'Mèo cam đây!');
+});
+
 test('native tools search, read a result and inspect an attachment before streaming the answer', async t => {
   const history = await openHistory(':memory:');
   t.after(() => history.close());
@@ -427,7 +448,7 @@ test('native tools search, read a result and inspect an attachment before stream
         return { content: 'The attached sign says EXIT.', toolCalls: [] };
       }
       if (++calls === 1) {
-        assert.deepEqual(tools.map(tool => tool.function.name), ['search_web', 'read_links', 'inspect_images']);
+        assert.deepEqual(tools.map(tool => tool.function.name), ['search_web', 'read_links', 'send_image', 'inspect_images']);
         return { content: '', toolCalls: [toolCall('search', 'search_web', { query: 'current release' })] };
       }
       assert.equal(messages[3].role, 'tool');

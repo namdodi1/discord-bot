@@ -50,6 +50,9 @@ const visionTool = defineTool('inspect_images', 'Inspect image attachments in th
   indices: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 4 },
   question: { type: 'string', description: 'What visual details to look for in the given images.' },
 }, ['indices']);
+const imageTool = defineTool('send_image', 'When the user asks to see or receive a picture, search for a relevant web image to display with the Discord reply. Use once per turn.', {
+  query: { type: 'string', description: 'Subject of the requested picture, up to 400 characters.' },
+});
 const maxToolRounds = 4;
 
 export function createAssistant({ config, providers, history, validateUrl = publicUrl,
@@ -83,7 +86,9 @@ export function createAssistant({ config, providers, history, validateUrl = publ
       images.set(index + 1, file);
       return false;
     });
-    const tools = [searchTool, readTool, ...(images.size ? [visionTool] : [])];
+    const tools = [searchTool, readTool, imageTool, ...(images.size ? [visionTool] : [])];
+    let imageAttempted = false;
+    let imageUrl;
     const { notes, evidence } = await readAttachments({
       files: documents, question: text, providers, config, signal, status, reasoning,
     });
@@ -122,6 +127,27 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         signal.throwIfAborted();
         return reportFailure(error.status === 429 || error.status === 432
           ? 'The web search service is rate limited.' : 'The web search service is unavailable.');
+      }
+    }
+
+    async function sendImage(query) {
+      if (typeof query !== 'string' || !query.trim() || query.length > 400) return { error: 'Provide an image search query of 1–400 characters.' };
+      if (imageAttempted) return { error: 'Image search was already attempted.' };
+      imageAttempted = true;
+      status('Finding an image…');
+      try {
+        const candidates = await providers.searchImages(query.trim(), signal);
+        for (const item of candidates.slice(0, 5)) {
+          const url = webUrl(typeof item === 'string' ? item : item?.url);
+          if (url?.protocol === 'https:' && url.href.length <= 2000 && await validateUrl(url.href, signal)) {
+            imageUrl = url.href;
+            return { result: 'The image will appear with your reply. Give a short caption.' };
+          }
+        }
+        return reportFailure('No suitable image was found.');
+      } catch {
+        signal.throwIfAborted();
+        return reportFailure('Image search is unavailable.');
       }
     }
 
@@ -189,6 +215,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         return { error: 'Tool arguments must be a JSON object.' };
       }
       switch (call.function.name) {
+        case 'send_image': return sendImage(args.query);
         case 'search_web': return search(args.query);
         case 'read_links': return readLinks(args.urls);
         case 'inspect_images': return inspect(args.indices, args.question);
@@ -246,15 +273,16 @@ export function createAssistant({ config, providers, history, validateUrl = publ
       }
     } catch (error) {
       signal.throwIfAborted();
+      if (imageUrl) return { answer: 'Ảnh bạn yêu cầu đây.', imageUrl, warnings, sources: [] };
       if (error.contextLength || !current.size) throw error;
       return { answer: 'I retrieved the sources, but the answer service is unavailable.',
         warnings, sources: [...sources.values()].filter(source => current.has(source.url)) };
     }
-    if (!answer) return { answer: 'I reached the tool limit before completing the answer.', warnings,
+    if (!answer) return { answer: imageUrl ? 'Ảnh bạn yêu cầu đây.' : 'I reached the tool limit before completing the answer.', imageUrl, warnings,
       sources: [...sources.values()].filter(source => current.has(source.url)) };
     const cited = new Set([...answer.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1])));
     const visible = [...sources.values()].filter(source => current.has(source.url) || cited.has(source.index));
     const storedInput = JSON.stringify({ ...requestContent, attachments: evidence, sources: visible, caveats: warnings });
-    return { answer, warnings, sources: visible, input: storedInput, stored: visible };
+    return { answer, imageUrl, warnings, sources: visible, input: storedInput, stored: visible };
   };
 }

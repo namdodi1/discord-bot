@@ -104,6 +104,12 @@ export function createProviders(secrets, fetcher = fetch) {
       }, signal, 'Tavily');
       return response.json();
     },
+    async searchImages(query, signal) {
+      const response = await post(`${tavily}/search`, secrets.TAVILY_API_KEY, {
+        query, search_depth: 'basic', include_images: true, safe_search: true, max_results: 4,
+      }, signal, 'Tavily');
+      return (await response.json()).images ?? [];
+    },
     async search(query, signal) {
       const response = await post(`${tavily}/search`, secrets.TAVILY_API_KEY, {
         query, search_depth: 'basic', max_results: 4, auto_parameters: false,
