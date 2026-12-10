@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,81 @@ import { createProviders, ProviderError, publicUrl } from '../src/providers.js';
 
 const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
 const signal = () => new AbortController().signal;
+
+test('long whitespace runs finish splitting and preserve the surrounding text', () => {
+  // A subprocess deadline also catches a synchronous splitter that stops making progress.
+  const moduleUrl = new URL('../src/presentation.js', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { splitMessage } from ${JSON.stringify(moduleUrl)};
+    console.log(JSON.stringify(splitMessage('start' + ' '.repeat(8000) + 'end')));
+  `], { encoding: 'utf8', timeout: 3000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const chunks = JSON.parse(result.stdout);
+  assert.equal(chunks.join('').replaceAll(' ', ''), 'startend');
+  assert.ok(chunks.every(chunk => chunk.trim() && chunk.length <= 2000));
+});
+
+test('/read resolves Discord message links before calling the assistant', { timeout: 9000 }, async t => {
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  const client = new EventEmitter();
+  client.user = { id: 'bot' };
+  const calls = [];
+  attachBot({ client, history, config: { ...config, discord: { guildId: '1', autoReplyChannelIds: [] },
+    limits: { ...config.limits, concurrentTurns: 8 } }, async answerTurn({ request }) {
+    calls.push(request);
+    return { answer: 'OK', warnings: [] };
+  } });
+  const results = await Promise.all(['2/11', '2/12', '2/13', '2/14', '3/15'].map(path => {
+    const { promise, resolve } = Promise.withResolvers();
+    client.emit('interactionCreate', {
+      id: path, commandName: 'read', isChatInputCommand: () => true, user: { id: path },
+      guildId: '1', channelId: '2', channel: { type: ChannelType.GuildText, messages: {
+        async fetch({ message }) {
+          if (message === '12') throw new Error('Missing');
+          return { id: message, channelId: '2', content: message === '11' ? 'quoted text' : '',
+            attachments: message === '14' ? new Map([['f', { id: 'f', name: 'file.txt' }]]) : new Map() };
+        },
+      } },
+      options: { getString: name => name === 'url' ? 'https://discord.com/channels/1/' + path : null },
+      deferReply: async () => {}, editReply: async update => { if (!update.components.length) resolve(update.content); },
+    });
+    return promise;
+  }));
+  assert.deepEqual(results, ['OK', 'A referenced Discord message was deleted or is unavailable.',
+    'The referenced message has no readable content.', 'OK', 'Forward the message here to include content from another channel.']);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(request => request.mode === 'ask' && request.url === undefined));
+  assert.ok(calls.some(request => request.quoted.includes('quoted text')));
+  assert.ok(calls.some(request => request.files[0]?.id === 'f'));
+  await sleep(0);
+});
+
+test('a failed follow-up keeps the first part and marks the incomplete reply', { timeout: 6000 }, async t => {
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  const client = new EventEmitter();
+  client.user = { id: 'bot' };
+  const updates = [];
+  const { promise, resolve } = Promise.withResolvers();
+  attachBot({ client, history, config: { ...config, discord: { guildId: '1', autoReplyChannelIds: [] } },
+    answerTurn: async () => ({ answer: 'x'.repeat(5000), input: 'input', stored: [], warnings: [] }) });
+  let follows = 0;
+  client.emit('interactionCreate', {
+    id: 'request', user: { id: 'user' }, guildId: '1', channelId: '2', channel: { type: ChannelType.GuildText },
+    isChatInputCommand: () => true, commandName: 'ask',
+    options: { getString: () => 'question', getAttachment: () => null }, deferReply: async () => {},
+    editReply: async update => { updates.push(update); if (update.content.includes('2/3')) resolve(); },
+    followUp: async () => { if (++follows === 2) throw new Error('Delivery failed'); },
+  });
+  await promise;
+  await sleep(0);
+  assert.ok(updates.at(-1).content.startsWith(updates[1].content));
+  assert.ok(updates.at(-1).content.length <= 2000);
+  assert.deepEqual(updates.at(-1).components, []);
+  assert.equal(history.has('1:2', 'request'), false);
+});
 
 test('each request uses its channel prompt, inherited thread prompt, or the default file', async t => {
   const root = await mkdtemp(join(tmpdir(), 'nim-prompts-'));

@@ -7,8 +7,7 @@ export function splitMessage(text, limit = 2000) {
   const chunks = [];
   const bodyLimit = limit - 105;
   function flush() {
-    if (!buffer.trim()) return;
-    chunks.push(buffer.trimEnd() + (fence ? '\n' + fence.marker : ''));
+    if (buffer.trim()) chunks.push(buffer.trimEnd() + (fence ? '\n' + fence.marker : ''));
     buffer = fence ? fence.open + '\n' : '';
   }
   for (let line of text.split(/(?<=\n)/)) {

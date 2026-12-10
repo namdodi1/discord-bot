@@ -107,10 +107,6 @@ async function discordInput(request, origin, target, referencedId, botId, signal
   for (const url of links) {
     const match = messageLink.exec(url);
     if (!match) continue;
-    if (request.url === url) {
-      request.url = undefined;
-      request.mode = 'ask';
-    }
     if (match[1] !== guildId || match[2] !== channelId) {
       warnings.push('Forward the message here to include content from another channel.');
       continue;
@@ -131,6 +127,56 @@ async function discordInput(request, origin, target, referencedId, botId, signal
     }
   }
   return { files: [...files.values()], quoted: quoted.join('\n\n').slice(0, 16000), warnings };
+}
+
+async function openDelivery(origin, interaction) {
+  const controls = [row(button(`stop:${origin.id}`, 'Stop', ButtonStyle.Danger))];
+  const initial = payload('**Thinking…**', controls);
+  let edit;
+  let follow;
+  if (interaction) {
+    await origin.deferReply();
+    edit = update => origin.editReply(update);
+    follow = update => origin.followUp(update);
+    await edit(initial).catch(logFailure);
+  } else {
+    const message = await origin.reply(initial);
+    edit = update => message.edit(update);
+    follow = update => origin.channel.send(update);
+  }
+
+  const preview = previewEdits({ edit: content => edit(payload(content, controls)), onError: logFailure });
+  let sent = 0;
+  async function finishNotice(content) {
+    await preview.close();
+    await edit(payload(content));
+  }
+  return {
+    preview,
+    finishNotice,
+    async fail(content) {
+      if (!sent) await finishNotice(content);
+    },
+    async send(content) {
+      const chunks = splitMessage(content);
+      const posted = await edit(payload(chunks[0]));
+      sent = 1;
+      try {
+        while (sent < chunks.length) {
+          await follow(payload(chunks[sent]));
+          sent++;
+        }
+      } catch (error) {
+        logFailure(error);
+        const notice = `Chỉ gửi được ${sent}/${chunks.length} phần của câu trả lời.`;
+        const marked = chunks[0] + '\n\n' + notice;
+        const update = marked.length <= 2000 ? payload(marked)
+          : { ...payload(chunks[0]), embeds: [{ description: notice }] };
+        await edit(update).catch(logFailure);
+      }
+      return { sent, total: chunks.length, url: posted?.url };
+    },
+  };
 }
 
 function responseError(error, signal) {
@@ -187,30 +233,24 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     active.set(origin.id, task);
     for (const [id, until] of cooldowns) if (until <= now) cooldowns.delete(id);
     cooldowns.set(user.id, now + limits.cooldownMs);
-    let preview;
-    let edit;
-    let delivered = false;
+    let delivery;
     let reasoning = '';
     let reasoningTruncated = false;
     let nextReasoningStage = false;
     try {
-      const controls = [row(button(`stop:${origin.id}`, 'Stop', ButtonStyle.Danger))];
-      let follow;
-      if (interaction) {
-        await origin.deferReply();
-        edit = (content, parts) => origin.editReply(payload(content, parts));
-        follow = content => origin.followUp(payload(content));
-        await edit('**Thinking…**', controls);
-      } else {
-        const message = await origin.reply(payload('**Thinking…**', controls));
-        edit = (content, parts) => message.edit(payload(content, parts));
-        follow = content => origin.channel.send(payload(content));
-      }
-      preview = previewEdits({ edit: content => edit(content, controls), onError: logFailure });
+      delivery = await openDelivery(origin, interaction);
+      const preview = delivery.preview;
       const resolved = await discordInput(request, origin, target, referencedId, client.user.id, signal);
+      signal.throwIfAborted();
+      const readingMessage = request.mode === 'read' && messageLink.test(request.url);
+      if (readingMessage && !resolved.quoted && !resolved.files.length) {
+        task.finishing = true;
+        await delivery.finishNotice(resolved.warnings[0] ?? 'The referenced message has no readable content.');
+        return;
+      }
       const reply = await answerTurn({
         request: {
-          ...request, ...resolved, channel, channelId: origin.channelId,
+          ...request, ...(readingMessage && { mode: 'ask', url: undefined }), ...resolved, channel, channelId: origin.channelId,
           parentChannelId: parentId(origin),
           author: origin.member?.displayName && origin.member.displayName !== user.username
             ? `${origin.member.displayName} (@${user.username})` : user.username,
@@ -236,18 +276,15 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
       await preview.close();
       signal.throwIfAborted();
       task.finishing = true;
-      const [first, ...rest] = splitMessage(textResult(reply));
-      const posted = await edit(first);
-      delivered = true;
-      for (const chunk of rest) await follow(chunk);
+      const result = await delivery.send(textResult(reply));
+      if (result.sent !== result.total) return;
       history.saveReply(channel, origin.id, reply, {
-        text: reasoning.trim(), truncated: reasoningTruncated, url: posted?.url,
+        text: reasoning.trim(), truncated: reasoningTruncated, url: result.url,
       });
     } catch (error) {
       task.finishing = true;
       if (!signal.aborted) logFailure(error);
-      await preview?.close();
-      if (edit && !delivered) await edit(responseError(error, signal), []).catch(logFailure);
+      await delivery?.fail(responseError(error, signal)).catch(logFailure);
     } finally {
       active.delete(origin.id);
     }
