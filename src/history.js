@@ -1,19 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { Tokenizer } from '@huggingface/tokenizers';
-
-const tokenizerBase = 'https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-NVFP4/resolve/02462641f13d3af838b904f48195b9bb8a1e4ebc/';
-
-export async function loadTokenizer(fetcher = fetch) {
-  const files = await Promise.all(['tokenizer.json', 'tokenizer_config.json'].map(async file => {
-    const response = await fetcher(tokenizerBase + file, { signal: AbortSignal.timeout(30000) });
-    if (!response.ok) throw new Error('Could not download the pinned Nemotron tokenizer.');
-    return response.json();
-  }));
-  const tokenizer = new Tokenizer(...files);
-  return text => tokenizer.tokenize(text).length;
-}
 
 export async function openHistory(path) {
   if (path !== ':memory:') await mkdir(dirname(path), { recursive: true });
@@ -43,10 +30,12 @@ export async function openHistory(path) {
       url TEXT
     );
   `);
-  const recent = db.prepare('SELECT * FROM turns WHERE channel = ? AND seq <= ? ORDER BY seq DESC');
+  const recent = db.prepare('SELECT sources FROM turns WHERE channel = ? AND seq <= ? ORDER BY seq DESC');
+  const conversation = db.prepare('SELECT input, answer FROM turns WHERE channel = ? AND seq <= ? ORDER BY seq');
   const latest = db.prepare('SELECT seq FROM turns WHERE channel = ? ORDER BY seq DESC LIMIT 1');
+  // Keep writing the legacy NOT NULL tokens column for existing SQLite databases.
   const insert = db.prepare(
-    'INSERT INTO turns (channel, id, input, answer, sources, tokens) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (channel, id) DO NOTHING',
+    'INSERT INTO turns (channel, id, input, answer, sources, tokens) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT (channel, id) DO NOTHING',
   );
   const reset = db.prepare('DELETE FROM turns WHERE channel = ?');
   const find = db.prepare('SELECT 1 FROM turns WHERE channel = ? AND id = ?');
@@ -72,19 +61,26 @@ export async function openHistory(path) {
       throw error;
     }
   }
-  const save = (channel, id, input, answer, sources, tokens) =>
-    insert.run(channel, id, input, answer, JSON.stringify(sources), tokens);
+  const save = (channel, id, input, answer, sources) =>
+    insert.run(channel, id, input, answer, JSON.stringify(sources));
   function snapshot(channel) {
     const lastSequence = latest.get(channel)?.seq ?? 0;
-    return { recent: () => recent.iterate(channel, lastSequence) };
+    return {
+      recent: () => recent.iterate(channel, lastSequence),
+      *messages() {
+        for (const { input, answer } of conversation.iterate(channel, lastSequence)) {
+          yield { role: 'user', content: input };
+          yield { role: 'assistant', content: answer };
+        }
+      },
+    };
   }
   return {
-    recent: channel => snapshot(channel).recent(),
     snapshot,
     has: (channel, id) => Boolean(find.get(channel, id)),
     save,
     saveReply: (channel, id, reply, reasoning) => transaction(() => {
-      if (reply.input && !save(channel, id, reply.input, reply.answer, reply.stored, reply.tokens).changes) return;
+      if (reply.input && !save(channel, id, reply.input, reply.answer, reply.stored).changes) return;
       if (reasoning.text) {
         setReasoning.run(channel, reasoning.text, Number(reasoning.truncated), reasoning.url ?? null);
       } else {
@@ -101,28 +97,4 @@ export async function openHistory(path) {
     clearPromptOverride: channel => Boolean(clearPrompt.run(channel).changes),
     close: () => db.close(),
   };
-}
-
-export function buildContext({ history, channel, system, input, count, limits, reduced = false,
-  continuation = [], extraTokens = 0 }) {
-  const budget = limits.contextTokens - limits.completionTokens - 128;
-  const used = count(system) + count(input) + 32 + extraTokens +
-    (continuation.length ? count(JSON.stringify(continuation)) + 16 * continuation.length : 0);
-  if (used > budget) {
-    throw new Error('This request exceeds the context budget. Try smaller attachments or fewer links.');
-  }
-  const historyBudget = reduced ? Math.floor((budget - used) / 4) : budget - used;
-  const turns = [];
-  let remaining = historyBudget;
-  for (const turn of history.recent(channel)) {
-    if (turn.tokens > remaining) break;
-    remaining -= turn.tokens;
-    turns.push(turn);
-  }
-  const messages = [{ role: 'system', content: system }];
-  for (const turn of turns.reverse()) {
-    messages.push({ role: 'user', content: turn.input }, { role: 'assistant', content: turn.answer });
-  }
-  messages.push({ role: 'user', content: input }, ...continuation);
-  return { messages, turns };
 }

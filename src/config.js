@@ -38,7 +38,7 @@ export function loadConfig({ register = false } = {}) {
     throw new Error('models.chatTemperature must be a number between 0 and 1.');
   }
   const bounds = {
-    contextTokens: [1024, 1000000], completionTokens: [256, 32768],
+    completionTokens: [256, 32768],
     timeoutMs: [1000, 240000], concurrentTurns: [1, 10], cooldownMs: [0, 60000],
     attachments: [1, 4], attachmentBytes: [1, 10485760],
     documentCharacters: [1, 100000], links: [1, 3],
@@ -48,9 +48,6 @@ export function loadConfig({ register = false } = {}) {
     if (!Number.isInteger(value) || value < min || value > max) {
       throw new Error(`limits.${name} must be an integer between ${min} and ${max}.`);
     }
-  }
-  if (limits.contextTokens < limits.completionTokens + 512) {
-    throw new Error('Leave at least 512 context tokens beyond the completion budget.');
   }
   return { ...config, databasePath: resolve(root, databasePath) };
 }

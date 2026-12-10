@@ -15,7 +15,6 @@
   },
   "databasePath": "data/chat.sqlite",
   "limits": {
-    "contextTokens": 1000000,
     "completionTokens": 8192,
     "timeoutMs": 180000,
     "concurrentTurns": 2,

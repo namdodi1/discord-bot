@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { ChannelType, Collection, MessageFlags, PermissionFlagsBits } from 'discord.js';
@@ -13,14 +14,13 @@ import { readAttachments } from '../src/attachments.js';
 import { commands } from '../src/commands.js';
 import { attachBot } from '../src/discord-bot.js';
 import { extractDocx } from '../src/documents.js';
-import { buildContext, openHistory } from '../src/history.js';
+import { openHistory } from '../src/history.js';
 import { previewEdits, splitMessage } from '../src/presentation.js';
 import { loadPrompts, reloadPrompts } from '../src/prompts.js';
 import { createProviders, ProviderError, publicUrl } from '../src/providers.js';
 
 const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
 const signal = () => new AbortController().signal;
-const count = text => text.length;
 
 test('each request uses its channel prompt, inherited thread prompt, or the default file', async t => {
   const root = await mkdtemp(join(tmpdir(), 'nim-prompts-'));
@@ -43,7 +43,7 @@ test('each request uses its channel prompt, inherited thread prompt, or the defa
   };
   const getPrompt = loadPrompts(settings, root);
   const seen = [];
-  const answerTurn = createAssistant({ config, history, count, getPrompt, providers: {
+  const answerTurn = createAssistant({ config, history, getPrompt, providers: {
     async generate({ messages }) {
       seen.push(messages[0]);
       return { content: 'Reply.', toolCalls: [] };
@@ -261,23 +261,24 @@ test('oversized fenced code stays fenced and fits Discord messages', () => {
   assert.ok(splitMessage('x'.repeat(1890) + emoji + ' 👍').some(chunk => chunk.includes(emoji)));
 });
 
-test('SQLite survives restarts, deduplicates turns, and drops older history near one million tokens', async t => {
+test('SQLite keeps all channel history across restarts and deduplicates turns', async t => {
   const path = await mkdtemp(join(tmpdir(), 'nim-discord-'));
   t.after(() => rm(path, { recursive: true, force: true }));
   const db = join(path, 'context.sqlite');
   let history = await openHistory(db);
-  history.save('guild:channel', '1', 'old', 'old reply', [], 200000);
+  history.save('guild:channel', '1', 'old', 'old reply', []);
   const trace = { text: 'Consider the context.', truncated: true, url: 'https://discord.com/channels/guild/channel/reply' };
-  history.saveReply('guild:channel', '2', { input: 'new', answer: 'new reply', stored: [], tokens: 798000 }, trace);
-  history.saveReply('guild:channel', '2', { input: 'duplicate', answer: 'duplicate reply', stored: [], tokens: 5 },
+  history.saveReply('guild:channel', '2', { input: 'new', answer: 'new reply', stored: [] }, trace);
+  history.saveReply('guild:channel', '2', { input: 'duplicate', answer: 'duplicate reply', stored: [] },
     { ...trace, text: 'Duplicate trace.' });
-  history.save('guild:thread', '3', 'thread', 'thread reply', [], 30);
+  history.save('guild:thread', '3', 'thread', 'thread reply', []);
   history.close();
+  const legacy = new DatabaseSync(db);
+  legacy.exec('UPDATE turns SET tokens = 750000');
+  legacy.close();
   history = await openHistory(db);
-  const context = buildContext({
-    history, channel: 'guild:channel', system: 'system', input: 'follow-up', count, limits: config.limits,
-  });
-  assert.deepEqual(context.messages.map(message => message.content), ['system', 'new', 'new reply', 'follow-up']);
+  const messages = [...history.snapshot('guild:channel').messages()];
+  assert.deepEqual(messages.map(message => message.content), ['old', 'old reply', 'new', 'new reply']);
   assert.deepEqual({ ...history.getReasoning('guild:channel') }, { ...trace, truncated: 1 });
   assert.equal(history.getReasoning('guild:thread'), undefined);
   history.reset('guild:channel');
@@ -287,29 +288,35 @@ test('SQLite survives restarts, deduplicates turns, and drops older history near
   history.close();
 });
 
-test('the assistant extracts a link, retains its source, and retries with shorter history', async t => {
+test('the assistant extracts a link and includes the full chat history without a shortened retry', async t => {
   const history = await openHistory(':memory:');
   t.after(() => history.close());
-  history.save('channel', 'prior', 'previous question', 'previous reply', [], 325000);
+  history.save('channel', 'first', 'first question', 'first reply', []);
+  history.save('channel', 'prior', 'previous question', 'previous reply', []);
   const requests = [];
-  const answerTurn = createAssistant({ config, history, count, validateUrl: async value => value,
+  const contextError = new ProviderError('NVIDIA', 400, 'maximum context length');
+  const answerTurn = createAssistant({ config, history, validateUrl: async value => value,
     providers: {
       extract: async urls => ({ results: [{ url: urls[0], raw_content: 'The item is blue.' }] }),
       async generate(settings) {
         requests.push(settings.messages);
-        if (requests.length === 1) throw new ProviderError('NVIDIA', 400, 'maximum context length');
+        if (requests.length > 1) throw contextError;
         return { content: 'The item is blue [1].', toolCalls: [] };
       },
     },
   });
-  const reply = await answerTurn({
+  const turn = {
     request: { mode: 'read', channel: 'channel', text: 'What color?', url: 'https://example.org/test', files: [] },
     signal: signal(), status() {}, reasoning() {},
-  });
+  };
+  const reply = await answerTurn(turn);
   assert.equal(reply.sources[0].url, 'https://example.org/test');
   assert.match(reply.input, /The item is blue/);
-  assert.equal(requests[0].length, 4);
-  assert.equal(requests[1].length, 2);
+  assert.deepEqual(requests[0].slice(1, -1).map(message => message.content),
+    ['first question', 'first reply', 'previous question', 'previous reply']);
+  await assert.rejects(answerTurn(turn), error => error === contextError);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], requests[0]);
 });
 
 test('native tools search, read a result and inspect an attachment before streaming the answer', async t => {
@@ -325,11 +332,11 @@ test('native tools search, read a result and inspect an attachment before stream
   const toolCall = (id, name, args) => ({
     id, type: 'function', function: { name, arguments: JSON.stringify(args) },
   });
-  const answerTurn = createAssistant({ config, history, count, validateUrl: async candidate => candidate, providers: {
+  const answerTurn = createAssistant({ config, history, validateUrl: async candidate => candidate, providers: {
     async search(query) {
       searches++;
       assert.equal(query, 'current release');
-      history.save('channel', 'parallel-request', 'A separate question.', 'A separate answer.', [], 100);
+      history.save('channel', 'parallel-request', 'A separate question.', 'A separate answer.', []);
       return [{ url, content: 'Version 2 is released.' }];
     },
     async extract(urls) {
@@ -447,7 +454,7 @@ test('Discord streams reasoning and the answer before completion in the same rep
       await shownPartial;
       answerDelta(' answer.');
       const sources = [{ title: 'Example', url: 'https://example.org/test', text: 'Evidence.' }];
-      return { answer: 'Final answer.', sources, warnings: [], input: 'prompt', stored: sources, tokens: 40 };
+      return { answer: 'Final answer.', sources, warnings: [], input: 'prompt', stored: sources };
     },
   });
   client.emit('messageCreate', {
@@ -525,7 +532,7 @@ test('two Discord requests run in one channel and Stop cancels only its matching
       if (request.text === 'Second question') {
         await secondCanFinish;
         assert.equal(abort.aborted, false);
-        return { answer: 'Second answer.', sources: [], warnings: [], input: 'Second prompt.', stored: [], tokens: 40 };
+        return { answer: 'Second answer.', sources: [], warnings: [], input: 'Second prompt.', stored: [] };
       }
       await sleep(5000, null, { signal: abort });
       assert.fail('The request should be stopped before completion.');
@@ -592,7 +599,7 @@ test('Discord requests pass display name together with username so hello190819 i
     client, history, config: { ...config, discord: { guildId: 'guild', autoReplyChannelIds: [] } },
     async answerTurn({ request }) {
       seenAuthor = request.author;
-      return { answer: 'Done.', sources: [], warnings: [], input: 'prompt', stored: [], tokens: 10 };
+      return { answer: 'Done.', sources: [], warnings: [], input: 'prompt', stored: [] };
     },
   });
   client.emit('messageCreate', {

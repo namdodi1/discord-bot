@@ -2,7 +2,7 @@ import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { createAssistant } from './assistant.js';
 import { loadConfig, loadSecrets, readConfigFile } from './config.js';
 import { attachBot } from './discord-bot.js';
-import { loadTokenizer, openHistory } from './history.js';
+import { openHistory } from './history.js';
 import { createProviders } from './providers.js';
 import { reloadPrompts } from './prompts.js';
 
@@ -21,7 +21,6 @@ async function start() {
     process.exitCode = 1;
     return;
   }
-  const count = await loadTokenizer();
   const history = await openHistory(config.databasePath);
   const { guildId } = config.discord;
   const getPrompt = (id, parentId) =>
@@ -35,7 +34,7 @@ async function start() {
   client.on(Events.Error, () => console.error('Discord Gateway reported an error.'));
   client.once(Events.ClientReady, () => console.log('Discord AI bot is online.'));
   attachBot({ client, config, history, getPrompt,
-    answerTurn: createAssistant({ config, providers, history, count, getPrompt }) });
+    answerTurn: createAssistant({ config, providers, history, getPrompt }) });
   try {
     await client.login(secrets.DISCORD_BOT_TOKEN);
   } catch {
@@ -52,6 +51,6 @@ async function start() {
 }
 
 start().catch(() => {
-  console.error('Could not start the bot. Check Discord credentials and intents, SQLite access, and network access to Hugging Face.');
+  console.error('Could not start the bot. Check Discord credentials and intents, and SQLite access.');
   process.exitCode = 1;
 });

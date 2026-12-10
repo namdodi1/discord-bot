@@ -138,8 +138,8 @@ function responseError(error, signal) {
     ? 'The request timed out. Please try again.' : 'Stopped.';
   if (error.status === 429 || error.status === 432) return 'The AI service is rate limited. Try again later.';
   if (error.status === 401 || error.status === 403) return 'The AI service rejected its credentials. Ask an administrator to check setup.';
-  if (error.contextLength || error.message?.startsWith('This request exceeds')) {
-    return 'This request exceeds the available context window. Try fewer links or smaller attachments.';
+  if (error.contextLength) {
+    return 'The full chat history and this request exceed the AI service’s context limit.';
   }
   return 'I could not complete this request. Please try again.';
 }
@@ -327,7 +327,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
             'Right-click a message and choose Apps → Ask AI. Use Stop to cancel an active answer.',
             'Use /reasoning to privately view the latest answer’s reasoning in this channel.',
             'Attach PNG, JPEG, TXT, Markdown, CSV, JSON, or DOCX.',
-            'History is shared in this channel. The text model supports up to 1M tokens, subject to hosted endpoint limits.',
+            'Every chat request includes the full saved history of this channel or thread, subject to the AI service’s context limit.',
           ].join('\n'));
         case 'prompt':
           return onPromptCommand(origin);

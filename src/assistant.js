@@ -1,5 +1,4 @@
 import { isImageAttachment, readAttachments } from './attachments.js';
-import { buildContext } from './history.js';
 import { publicUrl, webUrl } from './providers.js';
 import { loadPrompts } from './prompts.js';
 
@@ -19,10 +18,10 @@ export function findUrls(text) {
     }));
 }
 
-function historySources(history, channel) {
+function historySources(history) {
   const sources = new Map();
   let scanned = 0;
-  for (const turn of history.recent(channel)) {
+  for (const turn of history.recent()) {
     for (const source of JSON.parse(turn.sources)) {
       if (!sources.has(source.url)) sources.set(source.url, source);
     }
@@ -53,7 +52,7 @@ const visionTool = defineTool('inspect_images', 'Inspect image attachments in th
 }, ['indices']);
 const maxToolRounds = 4;
 
-export function createAssistant({ config, providers, history, count, validateUrl = publicUrl,
+export function createAssistant({ config, providers, history, validateUrl = publicUrl,
   getPrompt = loadPrompts(config.prompts) }) {
   const { limits, models } = config;
 
@@ -73,7 +72,7 @@ export function createAssistant({ config, providers, history, count, validateUrl
     if (urls.length > limits.links) warnings.push(`Only the first ${limits.links} supplied web links are available to read.`);
     if (files.length > limits.attachments) warnings.push(`Only the first ${limits.attachments} attachments are available.`);
     const offered = new Set(urls.slice(0, limits.links).map(url => webUrl(url)?.href).filter(Boolean));
-    const prior = historySources(contextHistory, channel);
+    const prior = historySources(contextHistory);
     const sources = new Map(prior.map((source, i) => [source.url, { ...source, index: i + 1 }]));
     const current = new Set();
     const opened = new Set();
@@ -85,7 +84,6 @@ export function createAssistant({ config, providers, history, count, validateUrl
       return false;
     });
     const tools = [searchTool, readTool, ...(images.size ? [visionTool] : [])];
-    const toolTokens = count(JSON.stringify(tools));
     const { notes, evidence } = await readAttachments({
       files: documents, question: text, providers, config, signal, status, reasoning,
     });
@@ -219,35 +217,22 @@ export function createAssistant({ config, providers, history, count, validateUrl
       imageAttachments: [...images].map(([index, file]) => ({ index, name: file.name })),
       suppliedUrls: [...offered], sources: [...sources.values()], caveats: warnings,
     });
+    const messages = [
+      { role: 'system', content: system },
+      ...contextHistory.messages(),
+      { role: 'user', content: input },
+    ];
     const continuation = [];
-    let reduced = false;
-    async function generate(toolChoice) {
-      status('Thinking…');
-      const call = () => {
-        const { messages } = buildContext({
-          history: contextHistory, channel, system, input, count, limits, reduced,
-          continuation, extraTokens: toolTokens,
-        });
-        return providers.generate({
-          model: models.chat, messages, maxTokens: limits.completionTokens, signal,
-          temperature: models.chatTemperature,
-          tools, toolChoice, onReasoning: reasoning, onAnswer: answerDelta,
-        });
-      };
-      try {
-        return await call();
-      } catch (error) {
-        if (reduced || !error.contextLength) throw error;
-        reduced = true;
-        status('Retrying with less conversation history…');
-        return call();
-      }
-    }
 
     let answer;
     try {
       for (let round = 0; round <= maxToolRounds; round++) {
-        const { content, toolCalls } = await generate(round === maxToolRounds ? 'none' : 'auto');
+        status('Thinking…');
+        const { content, toolCalls } = await providers.generate({
+          model: models.chat, messages: [...messages, ...continuation], maxTokens: limits.completionTokens, signal,
+          temperature: models.chatTemperature, tools, toolChoice: round === maxToolRounds ? 'none' : 'auto',
+          onReasoning: reasoning, onAnswer: answerDelta,
+        });
         if (!toolCalls.length) {
           answer = content;
           break;
@@ -261,7 +246,7 @@ export function createAssistant({ config, providers, history, count, validateUrl
       }
     } catch (error) {
       signal.throwIfAborted();
-      if (!current.size) throw error;
+      if (error.contextLength || !current.size) throw error;
       return { answer: 'I retrieved the sources, but the answer service is unavailable.',
         warnings, sources: [...sources.values()].filter(source => current.has(source.url)) };
     }
@@ -270,7 +255,6 @@ export function createAssistant({ config, providers, history, count, validateUrl
     const cited = new Set([...answer.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1])));
     const visible = [...sources.values()].filter(source => current.has(source.url) || cited.has(source.index));
     const storedInput = JSON.stringify({ ...requestContent, attachments: evidence, sources: visible, caveats: warnings });
-    return { answer, warnings, sources: visible, input: storedInput,
-      stored: visible, tokens: count(storedInput) + count(answer) + 32 };
+    return { answer, warnings, sources: visible, input: storedInput, stored: visible };
   };
 }

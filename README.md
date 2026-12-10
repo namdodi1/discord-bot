@@ -29,7 +29,7 @@ Run `npm run register` before starting if you need to register the commands for 
 
 On Wispbyte, set `JS_FILE` to `index.js`. Keep `index.js`, `package.json`, and your separately uploaded `agent.env` in `/home/container`.
 
-Startup downloads the pinned public NVIDIA tokenizer files from Hugging Face. The SQLite database defaults to `data/chat.sqlite`. It stores conversation content, extracted text, sources, and the latest reasoning for each channel or thread. The latest reasoning survives bot restarts, and clearing channel history with `/reset` also clears its saved reasoning. The live reasoning preview is visible in the channel. Replies support Discord Markdown, Unicode emoji, and available custom server emoji.
+The SQLite database defaults to `data/chat.sqlite`. It stores conversation content, extracted text, sources, and the latest reasoning for each channel or thread. The latest reasoning survives bot restarts, and clearing channel history with `/reset` also clears its saved reasoning. The live reasoning preview is visible in the channel. Replies support Discord Markdown, Unicode emoji, and available custom server emoji.
 
 ## System prompts
 
@@ -67,7 +67,7 @@ Server administrators can run `/prompt view` to view the effective prompt privat
 
 Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. Supported attachments include PNG, JPEG, TXT, Markdown, CSV, JSON, and DOCX. Send PDF pages as PNG or JPEG images.
 
-NVIDIA publishes a model window of up to 1M tokens for the text model and a separate 262K hosted window for the vision model. The text budget includes history, source material, and room for output. Hosted trial requests remain subject to NVIDIA's request limits and the account's availability. Tavily handles web extraction and search under your account's credits.
+Every text model request includes all saved questions and answers from its channel or thread, oldest first. If NVIDIA rejects the request because it exceeds the context window, the bot reports that error. Hosted trial requests remain subject to NVIDIA's request limits and the account's availability. Tavily handles web extraction and search under your account's credits.
 
 NVIDIA requests use high reasoning effort for both chat and vision.
 

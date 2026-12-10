@@ -10,7 +10,6 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@huggingface/tokenizers": "0.2.0",
     "discord.js": "14.28.1",
     "ipaddr.js": "2.3.0",
     "mammoth": "1.13.1",
