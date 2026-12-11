@@ -572,6 +572,26 @@ test('image attachments use the vision model and pass its observations to the tu
   assert.match(result.notes[0], /private\.png: Could not read/);
 });
 
+test('vision retries a gateway failure once and recovers or reports the NVIDIA outage', async () => {
+  const files = [{ name: 'sign.png', url: 'https://cdn.discordapp.com/attachments/123/456/sign.png', size: 1000 }];
+  const inspect = async (recovers) => {
+    let attempts = 0;
+    const result = await readAttachments({
+      files, question: '', config, signal: signal(), status() {},
+      providers: { async generate() {
+        if (++attempts === 2 && recovers) return { content: 'The sign says EXIT.' };
+        throw Object.assign(new Error('NVIDIA request failed.'), { status: 503 });
+      } },
+    });
+    assert.equal(attempts, 2);
+    return result;
+  };
+  const [recovered, unavailable] = await Promise.all([inspect(true), inspect(false)]);
+  assert.deepEqual(recovered, { notes: [], evidence: [{ name: 'sign.png', text: 'The sign says EXIT.' }] });
+  assert.deepEqual(unavailable.evidence, []);
+  assert.match(unavailable.notes[0], /sign\.png.*NVIDIA.*HTTP 503/);
+});
+
 test('Discord streams reasoning and the answer before completion in the same reply', { timeout: 12000 }, async t => {
   const client = new EventEmitter();
   client.user = { id: 'bot' };
