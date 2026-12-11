@@ -22,6 +22,13 @@ import { createProviders, ProviderError, publicUrl } from '../src/providers.js';
 
 const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
 const signal = () => new AbortController().signal;
+const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+function stubImageFetch(t, bytes = pngBytes) {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(bytes, { headers: { 'content-type': 'image/png' } });
+  t.after(() => { globalThis.fetch = original; });
+}
 
 test('/status privately reports context for the current thread only', async t => {
   const names = commands.map(command => command.name);
@@ -459,6 +466,7 @@ test('an image request returns a public image alongside the caption', async t =>
 });
 
 test('native tools search, read a result and inspect an attachment before streaming the answer', async t => {
+  stubImageFetch(t);
   const history = await openHistory(':memory:');
   t.after(() => history.close());
   let calls = 0;
@@ -486,7 +494,7 @@ test('native tools search, read a result and inspect an attachment before stream
     async generate({ model, tools, messages, onAnswer }) {
       if (model === config.models.vision) {
         vision++;
-        assert.equal(messages[1].content[1].image_url.url, file.url);
+        assert.match(messages[1].content[1].image_url.url, /^data:image\/png;base64,/);
         return { content: 'The attached sign says EXIT.', toolCalls: [] };
       }
       if (++calls === 1) {
@@ -554,7 +562,8 @@ test('PDF attachments are rejected before download', async () => {
   });
 });
 
-test('image attachments use the vision model and pass its observations to the turn', async () => {
+test('image attachments use the vision model and pass its observations to the turn', async t => {
+  stubImageFetch(t);
   const url = 'https://cdn.discordapp.com/attachments/123/456/sign.png?ex=example';
   const result = await readAttachments({
     files: [
@@ -564,12 +573,43 @@ test('image attachments use the vision model and pass its observations to the tu
     question: 'What does the sign say?', config, signal: signal(), status() {}, reasoning() {},
     providers: { async generate({ model, messages }) {
       assert.equal(model, config.models.vision);
-      assert.equal(messages[1].content[1].image_url.url, url);
+      assert.match(messages[1].content[1].image_url.url, /^data:image\/png;base64,/);
       return { content: 'The sign says EXIT.', toolCalls: [] };
     } },
   });
   assert.deepEqual(result.evidence, [{ name: 'sign.png', text: 'The sign says EXIT.' }]);
   assert.match(result.notes[0], /private\.png: Could not read/);
+});
+
+test('image attachments retry transient vision failures before giving up', { timeout: 20000 }, async t => {
+  stubImageFetch(t);
+  const url = 'https://cdn.discordapp.com/attachments/123/456/dog.jpg';
+  let attempts = 0;
+  const result = await readAttachments({
+    files: [{ name: 'dog.jpg', url, size: 1000 }],
+    question: 'What animal is this?', config, signal: signal(), status() {}, reasoning() {},
+    providers: { async generate() {
+      attempts++;
+      if (attempts < 3) throw new ProviderError('NVIDIA', 503);
+      return { content: 'A dog on grass.', toolCalls: [] };
+    } },
+  });
+  assert.equal(attempts, 3);
+  assert.deepEqual(result.evidence, [{ name: 'dog.jpg', text: 'A dog on grass.' }]);
+  assert.deepEqual(result.notes, []);
+});
+
+test('image attachments reject downloads that are not image data', async t => {
+  stubImageFetch(t, new TextEncoder().encode('<html>not an image</html>'));
+  let calls = 0;
+  const result = await readAttachments({
+    files: [{ name: 'fake.png', url: 'https://cdn.discordapp.com/attachments/123/456/fake.png', size: 1000 }],
+    question: 'What is this?', config, signal: signal(), status() {}, reasoning() {},
+    providers: { async generate() { calls++; return { content: 'unused', toolCalls: [] }; } },
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(result.evidence, []);
+  assert.match(result.notes[0], /fake\.png: Could not read/);
 });
 
 test('Discord streams reasoning and the answer before completion in the same reply', { timeout: 12000 }, async t => {

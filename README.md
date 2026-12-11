@@ -63,7 +63,7 @@ Server administrators can run `/prompt view` to view the effective prompt privat
 | `/help` | Show the available commands and supported inputs. |
 | `/ping` | Show the Discord Gateway latency. |
 
-Mention the bot or send a message in a configured AI channel. You can ask for a web search or include a public URL or same-channel Discord message link. Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. Supported attachments include PNG, JPEG, TXT, Markdown, CSV, JSON, and DOCX. Send PDF pages as PNG or JPEG images.
+Mention the bot or send a message in a configured AI channel. You can ask for a web search or include a public URL or same-channel Discord message link. Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. Supported attachments include PNG, JPEG, WebP, TXT, Markdown, CSV, JSON, and DOCX. Send PDF pages as PNG or JPEG images.
 
 The context estimate in `/status` uses one token per four UTF-8 bytes of the configured system prompt and saved messages in the current channel or thread. Actual model usage varies with the tokenizer, new input, and tool calls.
 

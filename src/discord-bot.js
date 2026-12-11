@@ -394,7 +394,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
             'Use /reasoning to privately view the latest answer’s reasoning in this channel.',
             'Use /status to privately check bot status and estimated context tokens.',
             'Ask me to send a picture of a subject to see an image from the web.',
-            'Attach PNG, JPEG, TXT, Markdown, CSV, JSON, or DOCX.',
+            'Attach PNG, JPEG, WebP, TXT, Markdown, CSV, JSON, or DOCX.',
             'Every chat request includes the full saved history of this channel or thread, subject to the AI service’s context limit.',
           ].join('\n'));
         case 'prompt':
