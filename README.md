@@ -25,7 +25,7 @@ $env:DISCORD_AI_SECRET_FILE = 'C:\path\outside\the\project\agent.env'
 npm start
 ```
 
-Run `npm run register` before starting if you need to register the commands for a new Discord application or server.
+Run `npm run register` when setting up the bot or updating its commands. It updates the configured server's commands and removes the retired `/ask`, `/read`, and `/search` commands.
 
 On Wispbyte, set `JS_FILE` to `index.js`. Keep `index.js`, `package.json`, and your separately uploaded `agent.env` in `/home/container`.
 
@@ -56,16 +56,16 @@ Server administrators can run `/prompt view` to view the effective prompt privat
 
 | Command | Action |
 | --- | --- |
-| `/ask` | Ask a question with an optional image or document. |
-| `/read` | Read a public URL or same-channel Discord message link. Add a question or get a summary. |
-| `/search` | Search the web and get an answer. |
+| `/status` | Privately view Gateway latency, connection time, chat model, active requests, saved turns, estimated context tokens, and the output token limit. |
 | `/reasoning` | Privately view the reasoning for the latest answer in this channel or thread. |
 | `/reset` | Clear the current channel or thread's context after private confirmation. Requires Manage Messages. |
 | `/prompt` | View, edit, or reset the current channel's prompt privately. Requires Administrator. |
 | `/help` | Show the available commands and supported inputs. |
 | `/ping` | Show the Discord Gateway latency. |
 
-Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. Supported attachments include PNG, JPEG, TXT, Markdown, CSV, JSON, and DOCX. Send PDF pages as PNG or JPEG images.
+Mention the bot or send a message in a configured AI channel. You can ask for a web search or include a public URL or same-channel Discord message link. Right-click a message and choose **Apps → Ask AI** to ask about that message. Use **Stop** to cancel your active request. Supported attachments include PNG, JPEG, TXT, Markdown, CSV, JSON, and DOCX. Send PDF pages as PNG or JPEG images.
+
+The context estimate in `/status` uses one token per four UTF-8 bytes of the configured system prompt and saved messages in the current channel or thread. Actual model usage varies with the tokenizer, new input, and tool calls.
 
 Every text model request includes all saved questions and answers from its channel or thread, oldest first. If NVIDIA rejects the request because it exceeds the context window, the bot reports that error. Hosted trial requests remain subject to NVIDIA's request limits and the account's availability. Tavily handles web extraction and search under your account's credits.
 
@@ -73,8 +73,8 @@ NVIDIA requests use high reasoning effort for both chat and vision.
 
 The bot can answer multiple requests in the same channel at once, up to the global `limits.concurrentTurns` setting. Each reply has its own stream and Stop button. A turn uses the channel history that was complete when the AI began processing it. Completed answers are added to the shared history in completion order.
 
-Chat uses NVIDIA's native function calling to choose web search, link reading, or image inspection as needed. The bot runs the selected tool and feeds its result back to NVIDIA while keeping the same Discord reply. A turn can perform one search, open up to three public URLs supplied by the user or returned by search, and inspect up to four attached images. The explicit `/search` and `/read` commands run the requested action directly.
+Chat uses NVIDIA's native function calling to choose web search, link reading, or image inspection as needed. The bot runs the selected tool and feeds its result back to NVIDIA while keeping the same Discord reply. A turn can perform one search, open up to three public URLs supplied by the user or returned by search, and inspect up to four attached images.
 
 ## Verification
 
-Run `npm test` for offline tests. For live verification, register the commands in the private test server, then test a mention, an ordinary message in an enabled channel, and `/ask`. Check that a reasoning preview edits in place and becomes the final answer. Next try a PNG through **Ask AI**, a DOCX attachment, `/read` followed by a question about the source, and `/search`. Restart the bot to verify memory, and check `/reset` in a separate test thread.
+Run `npm test` for offline tests. For live verification, register the commands in the private test server, then test a mention, an ordinary message in an enabled channel, and `/status`. Check that a reasoning preview edits in place and becomes the final answer. Next try a PNG through **Ask AI**, a DOCX attachment, a question with a public link, and a request to search the web. Restart the bot to verify memory, and check `/reset` in a separate test thread.

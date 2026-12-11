@@ -60,7 +60,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
   const { limits, models } = config;
 
   return async function answerTurn({ request, signal, status, reasoning, answerDelta }) {
-    const { channel, mode, text, files, quoted, author, discordEmojis } = request;
+    const { channel, text, files, quoted, author, discordEmojis } = request;
     let system = getPrompt(request.channelId, request.parentChannelId);
     if (discordEmojis) {
       system += '\n\nFormat replies for Discord. Use Discord Markdown when useful: bold, italics, headings, lists, quotes, links, spoiler tags, and fenced code blocks for code. Use Unicode emoji where natural. For custom emoji, copy an exact tag from this list outside of code spans: ' +
@@ -69,9 +69,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
     system += '\n\nUse retrieved material to answer. Omit citations, citation numbers such as [1], and source lists from the reply. Include links when they are requested as part of the answer.';
     const contextHistory = history.snapshot(channel);
     const warnings = [...(request.warnings ?? [])];
-    const urls = mode === 'search' ? [] :
-      [...new Set(request.url ? [request.url] : findUrls(`${text}\n${quoted ?? ''}`)
-        .filter(url => !isDiscordMessage(url)))];
+    const urls = [...new Set(findUrls(`${text}\n${quoted ?? ''}`).filter(url => !isDiscordMessage(url)))];
     if (urls.length > limits.links) warnings.push(`Only the first ${limits.links} supplied web links are available to read.`);
     if (files.length > limits.attachments) warnings.push(`Only the first ${limits.attachments} attachments are available.`);
     const offered = new Set(urls.slice(0, limits.links).map(url => webUrl(url)?.href).filter(Boolean));
@@ -223,16 +221,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
       }
     }
 
-    if (mode === 'search') await search(text);
-    if (mode === 'read') {
-      if (offered.size) await readLinks([...offered]);
-      else reportFailure('Provide a public HTTP or HTTPS link.');
-    }
-    if ((mode === 'read' || mode === 'search') && !current.size) {
-      return { answer: mode === 'read' ? 'I could not read that page.' : 'I could not retrieve search results.',
-        warnings, sources: [] };
-    }
-    if (!text && !quoted && !evidence.length && !images.size && !offered.size && !current.size) {
+    if (!text && !quoted && !evidence.length && !images.size && !offered.size) {
       return { answer: 'Send a question, public link, image, or supported document.', warnings, sources: [] };
     }
     const requestContent = {

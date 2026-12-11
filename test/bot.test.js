@@ -23,6 +23,41 @@ import { createProviders, ProviderError, publicUrl } from '../src/providers.js';
 const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
 const signal = () => new AbortController().signal;
 
+test('/status privately reports context for the current thread only', async t => {
+  const names = commands.map(command => command.name);
+  assert.ok(names.includes('status'));
+  assert.ok(names.includes('Ask AI'));
+  for (const name of ['ask', 'read', 'search']) assert.ok(!names.includes(name));
+
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  history.save('guild:parent', 'one', 'x'.repeat(4000), 'Parent reply', []);
+  history.save('guild:thread', 'two', 'hỏi', 'đáp', []);
+  const client = new EventEmitter();
+  client.ws = { ping: 25 };
+  client.isReady = () => true;
+  attachBot({ client, history, config: { ...config, discord: { guildId: 'guild', autoReplyChannelIds: [] } },
+    getPrompt(channelId, parentId) {
+      assert.equal(channelId, 'thread');
+      assert.equal(parentId, 'parent');
+      return 'System';
+    },
+    answerTurn: () => assert.fail('/status should only use local data'),
+  });
+  const { promise, resolve } = Promise.withResolvers();
+  client.emit('interactionCreate', {
+    guildId: 'guild', channelId: 'thread',
+    channel: { type: ChannelType.PublicThread, parentId: 'parent', isThread: () => true },
+    isChatInputCommand: () => true, commandName: 'status', reply: resolve,
+  });
+  const result = await promise;
+  assert.ok(result.flags & MessageFlags.Ephemeral);
+  assert.match(result.content, /Online · 25 ms/);
+  assert.match(result.content, /Saved turns here: 1/);
+  assert.match(result.content, /Context estimate: ~4 tokens/);
+  assert.match(result.content, /Active requests: 0 here · 0\/2 bot-wide/);
+});
+
 test('long whitespace runs finish splitting and preserve the surrounding text', () => {
   // A subprocess deadline also catches a synchronous splitter that stops making progress.
   const moduleUrl = new URL('../src/presentation.js', import.meta.url).href;
@@ -37,7 +72,7 @@ test('long whitespace runs finish splitting and preserve the surrounding text', 
   assert.ok(chunks.every(chunk => chunk.trim() && chunk.length <= 2000));
 });
 
-test('/read resolves Discord message links before calling the assistant', { timeout: 9000 }, async t => {
+test('Discord mentions resolve message links and report unavailable references', { timeout: 9000 }, async t => {
   const history = await openHistory(':memory:');
   t.after(() => history.close());
   const client = new EventEmitter();
@@ -46,12 +81,13 @@ test('/read resolves Discord message links before calling the assistant', { time
   attachBot({ client, history, config: { ...config, discord: { guildId: '1', autoReplyChannelIds: [] },
     limits: { ...config.limits, concurrentTurns: 8 } }, async answerTurn({ request }) {
     calls.push(request);
-    return { answer: 'OK', warnings: [] };
+    return { answer: 'OK', warnings: request.warnings };
   } });
   const results = await Promise.all(['2/11', '2/12', '2/13', '2/14', '3/15'].map(path => {
     const { promise, resolve } = Promise.withResolvers();
-    client.emit('interactionCreate', {
-      id: path, commandName: 'read', isChatInputCommand: () => true, user: { id: path },
+    client.emit('messageCreate', {
+      id: path, author: { id: path }, content: '<@bot> Summarize https://discord.com/channels/1/' + path,
+      attachments: new Map(), mentions: { users: new Set(['bot']) },
       guildId: '1', channelId: '2', channel: { type: ChannelType.GuildText, messages: {
         async fetch({ message }) {
           if (message === '12') throw new Error('Missing');
@@ -59,15 +95,16 @@ test('/read resolves Discord message links before calling the assistant', { time
             attachments: message === '14' ? new Map([['f', { id: 'f', name: 'file.txt' }]]) : new Map() };
         },
       } },
-      options: { getString: name => name === 'url' ? 'https://discord.com/channels/1/' + path : null },
-      deferReply: async () => {}, editReply: async update => { if (!update.components.length) resolve(update.content); },
+      reply: async () => ({ edit: async update => { if (!update.components.length) resolve(update.content); } }),
     });
     return promise;
   }));
-  assert.deepEqual(results, ['OK', 'A referenced Discord message was deleted or is unavailable.',
-    'The referenced message has no readable content.', 'OK', 'Forward the message here to include content from another channel.']);
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every(request => request.mode === 'ask' && request.url === undefined));
+  assert.equal(results[0], 'OK');
+  assert.match(results[1], /A referenced Discord message was deleted or is unavailable/);
+  assert.match(results[2], /The referenced message has no readable content/);
+  assert.equal(results[3], 'OK');
+  assert.match(results[4], /Forward the message here to include content from another channel/);
+  assert.equal(calls.length, 5);
   assert.ok(calls.some(request => request.quoted.includes('quoted text')));
   assert.ok(calls.some(request => request.files[0]?.id === 'f'));
   await sleep(0);
@@ -83,12 +120,14 @@ test('a failed follow-up keeps the first part and marks the incomplete reply', {
   attachBot({ client, history, config: { ...config, discord: { guildId: '1', autoReplyChannelIds: [] } },
     answerTurn: async () => ({ answer: 'x'.repeat(5000), input: 'input', stored: [], warnings: [] }) });
   let follows = 0;
-  client.emit('interactionCreate', {
-    id: 'request', user: { id: 'user' }, guildId: '1', channelId: '2', channel: { type: ChannelType.GuildText },
-    isChatInputCommand: () => true, commandName: 'ask',
-    options: { getString: () => 'question', getAttachment: () => null }, deferReply: async () => {},
-    editReply: async update => { updates.push(update); if (update.content.includes('2/3')) resolve(); },
-    followUp: async () => { if (++follows === 2) throw new Error('Delivery failed'); },
+  client.emit('messageCreate', {
+    id: 'request', author: { id: 'user' }, guildId: '1', channelId: '2', content: '<@bot> Question',
+    attachments: new Map(), mentions: { users: new Set(['bot']) },
+    channel: { type: ChannelType.GuildText, send: async () => { if (++follows === 2) throw new Error('Delivery failed'); } },
+    reply: async original => {
+      updates.push(original);
+      return { edit: async update => { updates.push(update); if (update.content.includes('2/3')) resolve(); } };
+    },
   });
   await promise;
   await sleep(0);
@@ -127,7 +166,7 @@ test('each request uses its channel prompt, inherited thread prompt, or the defa
   } });
   for (const [channelId, parentChannelId] of [[other], [channel], [other, channel], [thread, channel]]) {
     await answerTurn({
-      request: { channel: 'guild:' + channelId, channelId, parentChannelId, mode: 'ask', text: 'Hello', files: [] },
+      request: { channel: 'guild:' + channelId, channelId, parentChannelId, text: 'Hello', files: [] },
       status() {}, reasoning() {}, signal: signal(),
     });
   }
@@ -376,13 +415,16 @@ test('the assistant extracts a link and includes the full chat history without a
       extract: async urls => ({ results: [{ url: urls[0], raw_content: 'The item is blue.' }] }),
       async generate(settings) {
         requests.push(settings.messages);
-        if (requests.length > 1) throw contextError;
+        if (requests.length === 1) return { content: '', toolCalls: [{
+          id: 'read', function: { name: 'read_links', arguments: '{"urls":["https://example.org/test"]}' },
+        }] };
+        if (requests.length > 2) throw contextError;
         return { content: 'The item is blue [1].', toolCalls: [] };
       },
     },
   });
   const turn = {
-    request: { mode: 'read', channel: 'channel', text: 'What color?', url: 'https://example.org/test', files: [] },
+    request: { channel: 'channel', text: 'What color? https://example.org/test', files: [] },
     signal: signal(), status() {}, reasoning() {},
   };
   const reply = await answerTurn(turn);
@@ -391,8 +433,8 @@ test('the assistant extracts a link and includes the full chat history without a
   assert.deepEqual(requests[0].slice(1, -1).map(message => message.content),
     ['first question', 'first reply', 'previous question', 'previous reply']);
   await assert.rejects(answerTurn(turn), error => error === contextError);
-  assert.equal(requests.length, 2);
-  assert.deepEqual(requests[1], requests[0]);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests[2], requests[0]);
 });
 
 test('an image request returns a public image alongside the caption', async t => {
@@ -410,7 +452,7 @@ test('an image request returns a public image alongside the caption', async t =>
         function: { name: 'send_image', arguments: JSON.stringify({ query: 'orange cat' }) } }] };
     },
   } });
-  const result = await answerTurn({ request: { channel: 'channel', mode: 'ask', text: 'Gửi ảnh mèo cam', files: [] },
+  const result = await answerTurn({ request: { channel: 'channel', text: 'Gửi ảnh mèo cam', files: [] },
     signal: signal(), status() {} });
   assert.equal(result.imageUrl, url);
   assert.equal(result.answer, 'Mèo cam đây!');
@@ -472,7 +514,7 @@ test('native tools search, read a result and inspect an attachment before stream
     },
   } });
   const reply = await answerTurn({
-    request: { channel: 'channel', text: 'What just shipped? What does the sign say?', mode: 'ask', files: [file] },
+    request: { channel: 'channel', text: 'What just shipped? What does the sign say?', files: [file] },
     status() {}, reasoning() {}, signal: signal(), answerDelta: delta => streamed.push(delta),
   });
   assert.equal(searches, 1);
@@ -615,7 +657,6 @@ test('Discord streams reasoning and the answer before completion in the same rep
 });
 
 test('two Discord requests run in one channel and Stop cancels only its matching reply', { timeout: 8000 }, async t => {
-  assert.equal(commands.length, 9);
   const client = new EventEmitter();
   client.user = { id: 'bot' };
   const channel = { type: ChannelType.GuildText };

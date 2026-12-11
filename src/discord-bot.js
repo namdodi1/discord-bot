@@ -69,7 +69,7 @@ function logFailure(error) {
   console.error(`Discord bot operation failed${suffix}.`);
 }
 
-async function discordInput(request, origin, target, referencedId, botId, signal) {
+async function discordInput(text, origin, target, referencedId, botId, signal) {
   const seen = new Set();
   const files = new Map();
   const quoted = [];
@@ -92,19 +92,17 @@ async function discordInput(request, origin, target, referencedId, botId, signal
       for (const attachment of snapshot.attachments?.values() ?? []) files.set(attachment.id, attachment);
     }
   }
-  if (request.attachment) files.set(request.attachment.id, request.attachment);
   if (origin.attachments) {
     for (const attachment of origin.attachments.values()) files.set(attachment.id, attachment);
     append({ messageSnapshots: origin.messageSnapshots });
   }
   append(target);
 
-  const links = request.mode === 'search' ? [] : request.url ? [request.url] : findUrls(request.text);
   const messageIds = new Set();
   if (referencedId && (!origin.reference?.channelId || origin.reference.channelId === channelId)) {
     messageIds.add(referencedId);
   }
-  for (const url of links) {
+  for (const url of findUrls(text)) {
     const match = messageLink.exec(url);
     if (!match) continue;
     if (match[1] !== guildId || match[2] !== channelId) {
@@ -118,7 +116,7 @@ async function discordInput(request, origin, target, referencedId, botId, signal
     if (seen.has(id)) continue;
     try {
       const message = await channel.messages.fetch({ message: id, force: true });
-      if (message.author?.id !== botId || request.includeBotQuote) append(message);
+      if (message.author?.id !== botId) append(message);
       if (!message.content?.trim() && !message.attachments.size && !message.messageSnapshots?.size) {
         warnings.push('The referenced message has no readable content.');
       }
@@ -153,7 +151,6 @@ async function openDelivery(origin, interaction) {
   }
   return {
     preview,
-    finishNotice,
     async fail(content) {
       if (!sent) await finishNotice(content);
     },
@@ -227,7 +224,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     return origin.guildId === config.discord.guildId && textChannels.has(origin.channel?.type);
   }
 
-  async function runTurn(origin, request, { target, referencedId, interaction = false } = {}) {
+  async function runTurn(origin, text, { target, referencedId, interaction = false } = {}) {
     const channel = key(origin);
     if (active.has(origin.id) || history.has(channel, origin.id)) return;
     const user = interaction ? origin.user : origin.author;
@@ -250,17 +247,11 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     try {
       delivery = await openDelivery(origin, interaction);
       const preview = delivery.preview;
-      const resolved = await discordInput(request, origin, target, referencedId, client.user.id, signal);
+      const resolved = await discordInput(text, origin, target, referencedId, client.user.id, signal);
       signal.throwIfAborted();
-      const readingMessage = request.mode === 'read' && messageLink.test(request.url);
-      if (readingMessage && !resolved.quoted && !resolved.files.length) {
-        task.finishing = true;
-        await delivery.finishNotice(resolved.warnings[0] ?? 'The referenced message has no readable content.');
-        return;
-      }
       const reply = await answerTurn({
         request: {
-          ...request, ...(readingMessage && { mode: 'ask', url: undefined }), ...resolved, channel, channelId: origin.channelId,
+          text, ...resolved, channel, channelId: origin.channelId,
           parentChannelId: parentId(origin),
           author: origin.member?.displayName && origin.member.displayName !== user.username
             ? `${origin.member.displayName} (@${user.username})` : user.username,
@@ -298,6 +289,31 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     } finally {
       active.delete(origin.id);
     }
+  }
+
+  function showStatus(origin) {
+    const channel = key(origin);
+    let historyBytes = 0;
+    let messageCount = 0;
+    for (const { content } of history.snapshot(channel).messages()) {
+      historyBytes += Buffer.byteLength(content);
+      messageCount++;
+    }
+    const promptBytes = Buffer.byteLength(activePrompt(origin));
+    const estimatedTokens = Math.ceil((promptBytes + historyBytes) / 4);
+    const channelTurns = [...active.values()].filter(task => task.channel === channel).length;
+    const gatewayPing = client.ws.ping;
+    const since = client.readyTimestamp;
+    return privateReply(origin, [
+      '**Bot status**',
+      `Discord Gateway: ${client.isReady() ? 'Online' : 'Reconnecting'} · ${gatewayPing >= 0 ? gatewayPing + ' ms' : 'latency unavailable'}`,
+      since && `Connected since <t:${Math.floor(since / 1000)}:R>`,
+      `Chat model: \`${config.models.chat}\``,
+      `Active requests: ${channelTurns} here · ${active.size}/${limits.concurrentTurns} bot-wide`,
+      `Saved turns here: ${messageCount / 2}`,
+      `Context estimate: ~${estimatedTokens.toLocaleString('en-US')} tokens (system prompt + saved messages)`,
+      `Output limit: ${limits.completionTokens.toLocaleString('en-US')} tokens per model call`,
+    ].filter(Boolean).join('\n'));
   }
 
   async function showReasoning(origin) {
@@ -366,13 +382,17 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     const channel = key(origin);
     if (origin.isChatInputCommand()) {
       switch (origin.commandName) {
+        case 'status':
+          return showStatus(origin);
         case 'ping':
           return privateReply(origin, `Online. Discord Gateway latency: ${Math.max(0, client.ws.ping)} ms.`);
         case 'help':
           return privateReply(origin, [
-            '**AI assistant**', 'Use /ask, /read, /search, or mention me. In configured AI channels, just send a message.',
+            '**AI assistant**', 'Mention me or just send a message in a configured AI channel.',
+            'Ask for a web search or paste a link and tell me what to read.',
             'Right-click a message and choose Apps → Ask AI. Use Stop to cancel an active answer.',
             'Use /reasoning to privately view the latest answer’s reasoning in this channel.',
+            'Use /status to privately check bot status and estimated context tokens.',
             'Ask me to send a picture of a subject to see an image from the web.',
             'Attach PNG, JPEG, TXT, Markdown, CSV, JSON, or DOCX.',
             'Every chat request includes the full saved history of this channel or thread, subject to the AI service’s context limit.',
@@ -388,16 +408,6 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
           saveSession(origin.id, { type: 'reset', channel, user: origin.user.id });
           return privateReply(origin, 'Clear the shared AI history for this channel?',
             [row(button(`reset:${origin.id}`, 'Clear History', ButtonStyle.Danger))]);
-        case 'ask':
-          return runTurn(origin, { mode: 'ask', text: origin.options.getString('question', true).trim(),
-            attachment: origin.options.getAttachment('attachment') }, { interaction: true });
-        case 'read':
-          return runTurn(origin, { mode: 'read', url: origin.options.getString('url', true).trim(),
-            text: origin.options.getString('question')?.trim() || 'Summarize this source.',
-            includeBotQuote: true }, { interaction: true });
-        case 'search':
-          return runTurn(origin, { mode: 'search', text: origin.options.getString('query', true).trim() },
-            { interaction: true });
         default:
           return;
       }
@@ -443,7 +453,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
       if (session?.user !== origin.user.id) return privateReply(origin, 'This form has expired. Please open it again.');
       sessions.delete(id);
       const text = origin.fields.getTextInputValue('question').trim();
-      return runTurn(origin, { text, mode: 'ask' }, { interaction: true, target: session.target });
+      return runTurn(origin, text, { interaction: true, target: session.target });
     }
   }
 
@@ -460,6 +470,6 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     const text = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim();
     if (!text && !message.attachments.size && !message.reference?.messageId &&
         !message.messageSnapshots?.size && !message.mentions.users.has(client.user.id)) return;
-    void runTurn(message, { text, mode: 'ask' }, { referencedId: message.reference?.messageId }).catch(logFailure);
+    void runTurn(message, text, { referencedId: message.reference?.messageId }).catch(logFailure);
   });
 }
