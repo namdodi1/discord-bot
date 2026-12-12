@@ -60,18 +60,9 @@ export function createAssistant({ config, providers, history, validateUrl = publ
     const attachments = files.slice(0, limits.attachments);
     const images = attachments.filter(isImageAttachment);
     const standaloneImage = images.length > 0 && !text && !quoted;
-    let system = getPrompt(request.channelId, request.parentChannelId);
-    if (discordEmojis) {
-      system += '\n\nFormat replies for Discord. Use Discord Markdown when useful: bold, italics, headings, lists, quotes, links, spoiler tags, and fenced code blocks for code. Use Unicode emoji where natural. For custom emoji, copy an exact tag from this list outside of code spans: ' +
-        JSON.stringify(discordEmojis) + '. Do not invent custom emoji tags.';
-    }
-    system += '\n\nNever format a Discord reply as a table, including Markdown pipe tables and tables inside code blocks. For comparisons or data with several fields, use one bullet per item with short labels. For simpler information, use short paragraphs.';
-    system += '\n\nLead with the answer or deliverable. Complete every part of the latest request and follow the requested format, language, and constraints within the Discord formatting rules above. Keep persona and commentary out of an exact-output request. Do not substitute a summary, example, outline, or partial result for the requested deliverable.' +
-      ' Use earlier messages and retrieved material only when relevant, and check claims against available evidence. If an essential detail is missing, ask one specific question before attempting the answer. If a complete and accurate result is unavailable, state the specific limitation briefly.';
-    system += '\n\nOmit citations, citation numbers such as [1], and source lists from the reply. Include links when they are requested as part of the answer.';
-    if (images.length) {
-      system += '\n\nBase claims about the current images on imageObservations. If an image could not be read, say so and avoid guessing what it shows.';
-    }
+    const { chat: system, vision: visionPrompt } = getPrompt(request.channelId, request.parentChannelId, undefined, {
+      discordEmojis, hasImages: images.length > 0,
+    });
     const contextHistory = standaloneImage ? null : history.snapshot(channel);
     const warnings = [...(request.warnings ?? [])];
     const urls = [...new Set(findUrls(`${text}\n${quoted ?? ''}`).filter(url => !isDiscordMessage(url)))];
@@ -85,7 +76,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
     const tools = standaloneImage ? [] : [searchTool, readTool, imageTool];
     let imageAttempted = false;
     let imageUrl;
-    const attachmentOptions = { question: text, providers, config, signal, status, reasoning };
+    const attachmentOptions = { question: text, providers, config, signal, status, reasoning, visionPrompt };
     const { notes: imageNotes, evidence: imageObservations } = await readAttachments({
       ...attachmentOptions, files: images,
     });

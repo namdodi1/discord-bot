@@ -23,8 +23,9 @@ async function start() {
   }
   const history = await openHistory(config.databasePath);
   const { guildId } = config.discord;
-  const getPrompt = (id, parentId) =>
-    getFilePrompt(id, parentId, channelId => channelId && history.getPromptOverride(`${guildId}:${channelId}`));
+  const getSavedPrompt = channelId => channelId && history.getPromptOverride(`${guildId}:${channelId}`);
+  const getPrompt = (id, parentId, getOverride = getSavedPrompt, context) =>
+    getFilePrompt(id, parentId, getOverride, context);
   const providers = createProviders(secrets);
   const intents = [
     GatewayIntentBits.Guilds, GatewayIntentBits.GuildExpressions,

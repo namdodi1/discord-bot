@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { spawnSync } from 'node:child_process';
-import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -178,6 +178,34 @@ test('each request uses its channel prompt, inherited thread prompt, or the defa
   for (const { content } of seen) assert.match(content, /Omit citations/);
   assert.throws(() => loadPrompts({ ...settings, channels: { [channel]: 'missing.txt' } }, root),
     /Could not read the prompt file configured in prompts\.channels/);
+});
+
+test('system.txt supplies all prompt sections and reloads them together', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'nim-system-template-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'prompts'));
+  const path = join(root, 'prompts', 'system.txt');
+  const template = 'Default prompt.\n[discord]\nEmoji: {{discordEmojis}}.\n[shared]\nShared prompt.\n' +
+    '[image]\nAttached image prompt.\n[vision]\nVision prompt.';
+  await writeFile(path, template);
+  const getPrompt = reloadPrompts(() => ({}), { root });
+  assert.equal(getPrompt('channel'), 'Default prompt.');
+  assert.deepEqual(getPrompt('channel', undefined, undefined, {}), {
+    chat: 'Default prompt.\n\nShared prompt.', vision: 'Vision prompt.',
+  });
+  const getOverride = () => 'Custom prompt.';
+  const context = { discordEmojis: ['<:wave:123>'], hasImages: true };
+  const selected = getPrompt('channel', undefined, getOverride, context);
+  assert.deepEqual(selected, {
+    chat: 'Custom prompt.\n\nEmoji: ["<:wave:123>"].\n\nShared prompt.\n\nAttached image prompt.',
+    vision: 'Vision prompt.',
+  });
+  await writeFile(path, 'Incomplete edit.');
+  assert.deepEqual(getPrompt('channel', undefined, getOverride, context), selected);
+  await writeFile(path, template.replace('Vision prompt.', 'Updated vision prompt.'));
+  assert.deepEqual(getPrompt('channel', undefined, getOverride, context), {
+    ...selected, vision: 'Updated vision prompt.',
+  });
 });
 
 test('saved prompt edits and channel mapping changes reload during the same bot run', async t => {

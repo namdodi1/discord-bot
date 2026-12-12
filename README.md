@@ -33,7 +33,9 @@ The SQLite database defaults to `data/chat.sqlite`. It stores conversation conte
 
 ## System prompts
 
-Edit `prompts/system.txt` to change the default chat prompt. To use a different prompt in a channel, create another UTF-8 text file and map its channel ID to the file under `prompts.channels` in `config.json`.
+Edit `prompts/system.txt` to change the bot's model prompts. The text before `[discord]` is the default chat prompt. Keep the section headers on their own lines and in order. The `[discord]` section receives the server's emoji list through `{{discordEmojis}}`. The bot adds `[shared]` to every chat prompt and `[image]` for requests with images. The vision model uses `[vision]` to inspect attachments.
+
+To use a different base prompt in a channel, create another UTF-8 text file and map its channel ID to that file under `prompts.channels` in `config.json`.
 
 ```json
 {
@@ -46,11 +48,11 @@ Edit `prompts/system.txt` to change the default chat prompt. To use a different 
 }
 ```
 
-A channel-specific file replaces the default prompt for that channel. A thread uses its own entry if set, otherwise it inherits its parent channel's prompt. All other channels use the default file. Paths are relative to the project directory.
+A channel-specific file replaces the default base prompt for that channel. A thread uses its own entry if set, otherwise it inherits its parent's base prompt. All other channels use the default base prompt. A different `prompts.defaultFile` also replaces the base prompt. Paths are relative to the project directory.
 
 Prompt text and the `prompts` section of `config.json` reload on the next chat request. The bot keeps the last valid prompts if an edit is incomplete, a file is missing, or a prompt is empty. A turn already in progress keeps the prompt it started with.
 
-Server administrators can run `/prompt view` to view the effective prompt privately and `/prompt edit` to save a channel override in Discord. For prompts longer than the form's 4,000-character limit, use `/prompt edit file` with a UTF-8 `.txt` file up to 64 KiB. Overrides are stored in SQLite and apply to the next request. A channel's Discord override takes precedence over its configured file. Thread-specific prompts take precedence over inherited prompts. Use `/prompt reset` to remove the current channel's Discord override and return to its configured or inherited prompt.
+Server administrators can run `/prompt view` to view the selected base prompt privately and `/prompt edit` to save a channel override in Discord. For prompts longer than the form's 4,000-character limit, use `/prompt edit file` with a UTF-8 `.txt` file up to 64 KiB. Overrides are stored in SQLite and apply to the next request. A channel's Discord override takes precedence over its configured file. Thread-specific prompts take precedence over inherited prompts. Use `/prompt reset` to remove the current channel's Discord override and return to its configured or inherited prompt.
 
 ## Commands
 
