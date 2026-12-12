@@ -5,7 +5,7 @@ These instructions apply throughout the repository. The bot uses JavaScript ES m
 ## Run and test
 
 - Run commands from the directory containing package.json. Use npm ci to install the versions in the lockfile.
-- Run npm test after editing code. The offline tests live in test/bot.test.js. Mock external services and use in-memory SQLite for history tests.
+- Run npm test after editing code or tests. Skip the suite for prompt-only edits. The offline tests live in test/bot.test.js. Mock external services and use in-memory SQLite for history tests. Use fixture text to test prompt loading, overrides, and reloads. Keep production prompt wording out of assertions.
 - npm start launches index.js and connects to Discord. Wispbyte uses the same entry point with JS_FILE=index.js.
 - npm run register updates commands on the configured Discord server. Run it during server setup or when deploying changes to command names, descriptions, or options.
 

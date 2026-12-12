@@ -175,7 +175,6 @@ test('each request uses its channel prompt, inherited thread prompt, or the defa
     'Default prompt.', 'Channel prompt with Vietnamese text: chào bạn.',
     'Channel prompt with Vietnamese text: chào bạn.', 'Thread prompt.',
   ]);
-  for (const { content } of seen) assert.match(content, /Omit citations/);
   assert.throws(() => loadPrompts({ ...settings, channels: { [channel]: 'missing.txt' } }, root),
     /Could not read the prompt file configured in prompts\.channels/);
 });
@@ -804,14 +803,7 @@ test('two Discord requests run in one channel and Stop cancels only its matching
   assert.equal(history.has('guild:channel', 'second'), true);
 });
 
-test('default prompt is a yandere persona obsessed with Vũ Thế Long (hello190819)', async () => {
-  const prompt = await readFile(new URL('../prompts/system.txt', import.meta.url), 'utf8');
-  assert.match(prompt, /yandere/i);
-  assert.match(prompt, /Vũ Thế Long/);
-  assert.match(prompt, /hello190819/);
-});
-
-test('Discord requests pass display name together with username so hello190819 is recognized', { timeout: 6000 }, async t => {
+test('Discord requests pass both the display name and username to the assistant', { timeout: 6000 }, async t => {
   const client = new EventEmitter();
   client.user = { id: 'bot' };
   const history = await openHistory(':memory:');
