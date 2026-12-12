@@ -34,9 +34,9 @@ function isDiscordMessage(url) {
   return /^https?:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/channels\//i.test(url);
 }
 
-function defineTool(name, description, properties, required = Object.keys(properties)) {
+function defineTool(name, description, properties) {
   return { type: 'function', function: {
-    name, description, parameters: { type: 'object', properties, required, additionalProperties: false },
+    name, description, parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false },
   } };
 }
 
@@ -46,10 +46,6 @@ const searchTool = defineTool('search_web', 'Find current or external informatio
 const readTool = defineTool('read_links', 'Read public URLs supplied in the conversation or returned by search_web. Use when the page contents matter.', {
   urls: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 3 },
 });
-const visionTool = defineTool('inspect_images', 'Inspect image attachments in the current request and transcribe relevant visible text.', {
-  indices: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 4 },
-  question: { type: 'string', description: 'What visual details to look for in the given images.' },
-}, ['indices']);
 const imageTool = defineTool('send_image', 'When the user asks to see or receive a picture, search for a relevant web image to display with the Discord reply. Use once per turn.', {
   query: { type: 'string', description: 'Subject of the requested picture, up to 400 characters.' },
 });
@@ -61,34 +57,41 @@ export function createAssistant({ config, providers, history, validateUrl = publ
 
   return async function answerTurn({ request, signal, status, reasoning, answerDelta }) {
     const { channel, text, files, quoted, author, discordEmojis } = request;
+    const attachments = files.slice(0, limits.attachments);
+    const images = attachments.filter(isImageAttachment);
+    const standaloneImage = images.length > 0 && !text && !quoted;
     let system = getPrompt(request.channelId, request.parentChannelId);
     if (discordEmojis) {
       system += '\n\nFormat replies for Discord. Use Discord Markdown when useful: bold, italics, headings, lists, quotes, links, spoiler tags, and fenced code blocks for code. Use Unicode emoji where natural. For custom emoji, copy an exact tag from this list outside of code spans: ' +
         JSON.stringify(discordEmojis) + '. Do not invent custom emoji tags.';
     }
     system += '\n\nUse retrieved material to answer. Omit citations, citation numbers such as [1], and source lists from the reply. Include links when they are requested as part of the answer.';
-    const contextHistory = history.snapshot(channel);
+    if (images.length) {
+      system += '\n\nBase claims about the current images on imageObservations. Answer the current request. Use earlier messages and sources only when relevant to it. If an image could not be read, say so and avoid guessing what it shows.';
+    }
+    const contextHistory = standaloneImage ? null : history.snapshot(channel);
     const warnings = [...(request.warnings ?? [])];
     const urls = [...new Set(findUrls(`${text}\n${quoted ?? ''}`).filter(url => !isDiscordMessage(url)))];
     if (urls.length > limits.links) warnings.push(`Only the first ${limits.links} supplied web links are available to read.`);
     if (files.length > limits.attachments) warnings.push(`Only the first ${limits.attachments} attachments are available.`);
     const offered = new Set(urls.slice(0, limits.links).map(url => webUrl(url)?.href).filter(Boolean));
-    const prior = historySources(contextHistory);
+    const prior = contextHistory ? historySources(contextHistory) : [];
     const sources = new Map(prior.map((source, i) => [source.url, { ...source, index: i + 1 }]));
     const current = new Set();
     const opened = new Set();
-    const inspected = new Set();
-    const images = new Map();
-    const documents = files.slice(0, limits.attachments).filter((file, index) => {
-      if (!isImageAttachment(file)) return true;
-      images.set(index + 1, file);
-      return false;
-    });
-    const tools = [searchTool, readTool, imageTool, ...(images.size ? [visionTool] : [])];
+    const tools = standaloneImage ? [] : [searchTool, readTool, imageTool];
     let imageAttempted = false;
     let imageUrl;
+    const attachmentOptions = { question: text, providers, config, signal, status, reasoning };
+    const { notes: imageNotes, evidence: imageObservations } = await readAttachments({
+      ...attachmentOptions, files: images,
+    });
+    warnings.push(...imageNotes);
+    if (standaloneImage && !imageObservations.length) {
+      return { answer: 'Mình chưa đọc được ảnh bạn vừa gửi.', warnings, sources: [] };
+    }
     const { notes, evidence } = await readAttachments({
-      files: documents, question: text, providers, config, signal, status, reasoning,
+      ...attachmentOptions, files: attachments.filter(file => !isImageAttachment(file)),
     });
     warnings.push(...notes);
 
@@ -183,24 +186,6 @@ export function createAssistant({ config, providers, history, validateUrl = publ
       }
     }
 
-    async function inspect(indices, question) {
-      if (!Array.isArray(indices) || !indices.length || indices.length > limits.attachments ||
-          indices.some(index => !Number.isInteger(index) || !images.has(index)) ||
-          (question !== undefined && (typeof question !== 'string' || question.length > 500))) {
-        return { error: 'Provide valid image attachment indices and an optional short question.' };
-      }
-      const selected = [...new Set(indices)].filter(index => !inspected.has(index));
-      if (!selected.length) return { error: 'These images were already inspected in this turn.' };
-      for (const index of selected) inspected.add(index);
-      const result = await readAttachments({
-        files: selected.map(index => images.get(index)), question: question?.trim() || text,
-        providers, config, signal, status, reasoning,
-      });
-      evidence.push(...result.evidence);
-      warnings.push(...result.notes);
-      return { observations: result.evidence, warnings: result.notes };
-    }
-
     async function runTool(call) {
       signal.throwIfAborted();
       let args;
@@ -216,26 +201,25 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         case 'send_image': return sendImage(args.query);
         case 'search_web': return search(args.query);
         case 'read_links': return readLinks(args.urls);
-        case 'inspect_images': return inspect(args.indices, args.question);
         default: return { error: 'This tool is unavailable.' };
       }
     }
 
-    if (!text && !quoted && !evidence.length && !images.size && !offered.size) {
+    if (!text && !quoted && !evidence.length && !imageObservations.length && !offered.size) {
       return { answer: 'Send a question, public link, image, or supported document.', warnings, sources: [] };
     }
     const requestContent = {
-      speaker: author, question: text || 'Describe the supplied material.',
+      speaker: author, question: text || (images.length ? 'Describe the newly attached images.' : 'Describe the supplied material.'),
       quotedMessage: quoted || undefined,
+      imageObservations: images.length ? imageObservations : undefined,
     };
     const input = JSON.stringify({
       ...requestContent, attachments: evidence,
-      imageAttachments: [...images].map(([index, file]) => ({ index, name: file.name })),
-      suppliedUrls: [...offered], sources: [...sources.values()], caveats: warnings,
+      suppliedUrls: [...offered], sources: images.length ? undefined : [...sources.values()], caveats: warnings,
     });
     const messages = [
       { role: 'system', content: system },
-      ...contextHistory.messages(),
+      ...(contextHistory?.messages() ?? []),
       { role: 'user', content: input },
     ];
     const continuation = [];

@@ -395,7 +395,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
             'Use /status to privately check bot status and estimated context tokens.',
             'Ask me to send a picture of a subject to see an image from the web.',
             'Attach PNG, JPEG, TXT, Markdown, CSV, JSON, or DOCX.',
-            'Every chat request includes the full saved history of this channel or thread, subject to the AI service’s context limit.',
+            'Send an image by itself for a description. Other requests use this channel or thread’s saved history.',
           ].join('\n'));
         case 'prompt':
           return onPromptCommand(origin);

@@ -458,7 +458,43 @@ test('an image request returns a public image alongside the caption', async t =>
   assert.equal(result.answer, 'Mèo cam đây!');
 });
 
-test('native tools search, read a result and inspect an attachment before streaming the answer', async t => {
+test('a standalone upload uses the new image without revisiting the previous web question', async t => {
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  const source = { url: 'https://example.com/weather', title: 'Weather', text: 'Previous web result' };
+  history.save('channel', 'old', 'Will it rain?', 'See the weather sources', [source]);
+  const file = { name: 'sign.png', url: 'https://cdn.discordapp.com/attachments/1/2/sign.png', size: 100 };
+  const calls = [];
+  const answerTurn = createAssistant({ config, history, providers: {
+    async generate({ model, messages, tools }) {
+      calls.push(model);
+      if (model === config.models.vision) {
+        assert.equal(messages[1].content[1].image_url.url, file.url);
+        return { content: 'Biển báo ghi EXIT.', toolCalls: [] };
+      }
+      assert.deepEqual(tools, []);
+      assert.deepEqual(messages.map(message => message.role), ['system', 'user']);
+      const input = JSON.parse(messages[1].content);
+      assert.equal(input.question, 'Describe the newly attached images.');
+      assert.deepEqual(input.imageObservations, [{ name: 'sign.png', text: 'Biển báo ghi EXIT.' }]);
+      assert.equal(input.sources, undefined);
+      return { content: 'Ảnh chụp biển báo EXIT.', toolCalls: [] };
+    },
+  } });
+  const turn = { request: { channel: 'channel', text: '', files: [file] }, signal: signal(), status() {} };
+  const reply = await answerTurn(turn);
+  assert.deepEqual(calls, [config.models.vision, config.models.chat]);
+  assert.equal(reply.answer, 'Ảnh chụp biển báo EXIT.');
+  assert.deepEqual(reply.sources, []);
+  assert.match(reply.input, /EXIT/);
+  const unreadable = await answerTurn({
+    ...turn, request: { ...turn.request, files: [{ ...file, size: config.limits.attachmentBytes + 1 }] },
+  });
+  assert.match(unreadable.answer, /chưa đọc được ảnh/);
+  assert.deepEqual(calls, [config.models.vision, config.models.chat]);
+});
+
+test('captioned images are inspected before chat can search, read, and stream the answer', async t => {
   const history = await openHistory(':memory:');
   t.after(() => history.close());
   let calls = 0;
@@ -486,11 +522,14 @@ test('native tools search, read a result and inspect an attachment before stream
     async generate({ model, tools, messages, onAnswer }) {
       if (model === config.models.vision) {
         vision++;
+        assert.equal(calls, 0);
+        assert.match(messages[1].content[0].text, /What does the sign say/);
         assert.equal(messages[1].content[1].image_url.url, file.url);
         return { content: 'The attached sign says EXIT.', toolCalls: [] };
       }
       if (++calls === 1) {
-        assert.deepEqual(tools.map(tool => tool.function.name), ['search_web', 'read_links', 'send_image', 'inspect_images']);
+        assert.deepEqual(tools.map(tool => tool.function.name), ['search_web', 'read_links', 'send_image']);
+        assert.match(messages[1].content, /The attached sign says EXIT/);
         return { content: '', toolCalls: [toolCall('search', 'search_web', { query: 'current release' })] };
       }
       assert.equal(messages[3].role, 'tool');
@@ -500,13 +539,11 @@ test('native tools search, read a result and inspect an attachment before stream
       if (calls === 2) {
         return { content: '', toolCalls: [
           toolCall('read', 'read_links', { urls: [url, 'https://not-offered.example.org/'] }),
-          toolCall('image', 'inspect_images', { indices: [1] }),
           toolCall('duplicate', 'search_web', { query: 'a repeat' }),
         ] };
       }
-      assert.deepEqual(messages.slice(-3).map(message => message.tool_call_id), ['read', 'image', 'duplicate']);
-      assert.match(messages.at(-3).content, /generally available/);
-      assert.match(messages.at(-2).content, /EXIT/);
+      assert.deepEqual(messages.slice(-2).map(message => message.tool_call_id), ['read', 'duplicate']);
+      assert.match(messages.at(-2).content, /generally available/);
       assert.match(messages.at(-1).content, /already attempted/);
       onAnswer('Version 2');
       onAnswer(' is available [1].');

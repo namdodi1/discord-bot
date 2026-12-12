@@ -67,13 +67,13 @@ Mention the bot or send a message in a configured AI channel. You can ask for a 
 
 The context estimate in `/status` uses one token per four UTF-8 bytes of the configured system prompt and saved messages in the current channel or thread. Actual model usage varies with the tokenizer, new input, and tool calls.
 
-Every text model request includes all saved questions and answers from its channel or thread, oldest first. If NVIDIA rejects the request because it exceeds the context window, the bot reports that error. Hosted trial requests remain subject to NVIDIA's request limits and the account's availability. Tavily handles web extraction and search under your account's credits.
+A request includes saved questions and answers from its channel or thread, oldest first. An image sent by itself gets a description based on the new image, without using saved chat or web sources. The description is saved so you can ask follow-up questions. If NVIDIA rejects a request because it exceeds the context window, the bot reports that error. Hosted trial requests remain subject to NVIDIA's request limits and the account's availability. Tavily handles web extraction and search under your account's credits.
 
 NVIDIA requests use high reasoning effort for both chat and vision.
 
 The bot can answer multiple requests in the same channel at once, up to the global `limits.concurrentTurns` setting. Each reply has its own stream and Stop button. A turn uses the channel history that was complete when the AI began processing it. Completed answers are added to the shared history in completion order.
 
-Chat uses NVIDIA's native function calling to choose web search, link reading, or image inspection as needed. The bot runs the selected tool and feeds its result back to NVIDIA while keeping the same Discord reply. A turn can perform one search, open up to three public URLs supplied by the user or returned by search, and inspect up to four attached images.
+The bot inspects up to four attached images before the chat model answers. Chat uses NVIDIA's native function calling to search the web once per turn and open up to three public URLs supplied by the user or returned by search.
 
 ## Verification
 
