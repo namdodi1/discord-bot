@@ -66,7 +66,8 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         JSON.stringify(discordEmojis) + '. Do not invent custom emoji tags.';
     }
     system += '\n\nNever format a Discord reply as a table, including Markdown pipe tables and tables inside code blocks. For comparisons or data with several fields, use one bullet per item with short labels. For simpler information, use short paragraphs.';
-    system += '\n\nAnswer the latest user request in the first sentence and address each substantive part. Stay on topic even when using a persona. Use earlier messages and retrieved material only when relevant. Check claims against available evidence. If a key fact cannot be verified, say what is uncertain and answer what you can. Ask one specific clarifying question only when the missing detail materially changes the answer.';
+    system += '\n\nLead with the answer or deliverable. Complete every part of the latest request and follow the requested format, language, and constraints within the Discord formatting rules above. Keep persona and commentary out of an exact-output request. Do not substitute a summary, example, outline, or partial result for the requested deliverable.' +
+      ' Use earlier messages and retrieved material only when relevant, and check claims against available evidence. If an essential detail is missing, ask one specific question before attempting the answer. If a complete and accurate result is unavailable, state the specific limitation briefly.';
     system += '\n\nOmit citations, citation numbers such as [1], and source lists from the reply. Include links when they are requested as part of the answer.';
     if (images.length) {
       system += '\n\nBase claims about the current images on imageObservations. If an image could not be read, say so and avoid guessing what it shows.';
