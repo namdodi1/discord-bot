@@ -65,6 +65,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
       system += '\n\nFormat replies for Discord. Use Discord Markdown when useful: bold, italics, headings, lists, quotes, links, spoiler tags, and fenced code blocks for code. Use Unicode emoji where natural. For custom emoji, copy an exact tag from this list outside of code spans: ' +
         JSON.stringify(discordEmojis) + '. Do not invent custom emoji tags.';
     }
+    system += '\n\nNever format a Discord reply as a table, including Markdown pipe tables and tables inside code blocks. For comparisons or data with several fields, use one bullet per item with short labels. For simpler information, use short paragraphs.';
     system += '\n\nUse retrieved material to answer. Omit citations, citation numbers such as [1], and source lists from the reply. Include links when they are requested as part of the answer.';
     if (images.length) {
       system += '\n\nBase claims about the current images on imageObservations. Answer the current request. Use earlier messages and sources only when relevant to it. If an image could not be read, say so and avoid guessing what it shows.';
