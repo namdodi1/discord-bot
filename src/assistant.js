@@ -66,9 +66,10 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         JSON.stringify(discordEmojis) + '. Do not invent custom emoji tags.';
     }
     system += '\n\nNever format a Discord reply as a table, including Markdown pipe tables and tables inside code blocks. For comparisons or data with several fields, use one bullet per item with short labels. For simpler information, use short paragraphs.';
-    system += '\n\nUse retrieved material to answer. Omit citations, citation numbers such as [1], and source lists from the reply. Include links when they are requested as part of the answer.';
+    system += '\n\nAnswer the latest user request in the first sentence and address each substantive part. Stay on topic even when using a persona. Use earlier messages and retrieved material only when relevant. Check claims against available evidence. If a key fact cannot be verified, say what is uncertain and answer what you can. Ask one specific clarifying question only when the missing detail materially changes the answer.';
+    system += '\n\nOmit citations, citation numbers such as [1], and source lists from the reply. Include links when they are requested as part of the answer.';
     if (images.length) {
-      system += '\n\nBase claims about the current images on imageObservations. Answer the current request. Use earlier messages and sources only when relevant to it. If an image could not be read, say so and avoid guessing what it shows.';
+      system += '\n\nBase claims about the current images on imageObservations. If an image could not be read, say so and avoid guessing what it shows.';
     }
     const contextHistory = standaloneImage ? null : history.snapshot(channel);
     const warnings = [...(request.warnings ?? [])];
