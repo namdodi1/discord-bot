@@ -6,7 +6,7 @@
   },
   "models": {
     "chat": "nvidia/nemotron-3-ultra-550b-a55b",
-    "chatFallback": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "chatFallback": "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "chatTemperature": 0.6,
     "vision": "nvidia/nemotron-3.5-super-vl-120b-a12b"
   },

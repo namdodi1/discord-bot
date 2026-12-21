@@ -400,7 +400,7 @@ test('chat falls back on NVIDIA outages and retries Ultra on the next turn', asy
           function: { name: 'search_web', arguments: '{"query":"example"}' },
         }] }) + done);
       default:
-        return new Response(event({ content: body.model === chat ? 'Ultra reply' : 'Lightning reply' }) + done);
+        return new Response(event({ content: body.model === chat ? 'Ultra reply' : 'Backup reply' }) + done);
     }
   });
   const answerTurn = createAssistant({ config, history, providers });
@@ -410,9 +410,9 @@ test('chat falls back on NVIDIA outages and retries Ultra on the next turn', asy
     status() { preview = ''; },
     answerDelta(delta) { preview += delta; },
   };
-  assert.equal((await answerTurn(turn)).answer, 'Lightning reply');
-  assert.equal((await answerTurn(turn)).answer, 'Lightning reply');
-  assert.equal(preview, 'Lightning reply');
+  assert.equal((await answerTurn(turn)).answer, 'Backup reply');
+  assert.equal((await answerTurn(turn)).answer, 'Backup reply');
+  assert.equal(preview, 'Backup reply');
   assert.equal((await answerTurn(turn)).answer, 'Ultra reply');
   assert.deepEqual(requests.map(request => request.model), [chat, chatFallback, chat, chatFallback, chatFallback, chat]);
   assert.deepEqual(requests[1].messages, requests[0].messages);
