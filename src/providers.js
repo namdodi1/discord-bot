@@ -11,39 +11,54 @@ export class ProviderError extends Error {
     this.status = status;
     this.contextLength = status === 413 ||
       ([400, 422].includes(status) && /context.length|context window|maximum context|too many tokens|input.*too long|prompt.*too long|reduce.*tokens/i.test(code));
+    this.modelUnavailable = provider === 'NVIDIA' && !this.contextLength && (
+      [408, 429, 432].includes(status) || (status >= 500 && status < 600) ||
+      (status === 400 && /\bDEGRADED function cannot be invoked\b/i.test(code))
+    );
   }
 }
 
 export async function* readEvents(body) {
   let pending = '';
   const decoder = new TextDecoder();
-  for await (const chunk of body) {
-    pending += decoder.decode(chunk, { stream: true });
-    let boundary;
-    while ((boundary = /\r?\n\r?\n/.exec(pending))) {
-      const event = pending.slice(0, boundary.index);
-      pending = pending.slice(boundary.index + boundary[0].length);
-      const data = event.split(/\r?\n/).filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trimStart()).join('\n');
-      if (data === '[DONE]') return;
-      if (data) yield JSON.parse(data);
+  try {
+    for await (const chunk of body) {
+      pending += decoder.decode(chunk, { stream: true });
+      let boundary;
+      while ((boundary = /\r?\n\r?\n/.exec(pending))) {
+        const event = pending.slice(0, boundary.index);
+        pending = pending.slice(boundary.index + boundary[0].length);
+        const data = event.split(/\r?\n/).filter(line => line.startsWith('data:'))
+          .map(line => line.slice(5).trimStart()).join('\n');
+        if (data === '[DONE]') return;
+        if (data) yield JSON.parse(data);
+      }
+      if (pending.length > 2000000) break;
     }
-    if (pending.length > 2000000) throw new Error('NVIDIA returned an oversized stream event.');
+  } catch {
+    throw new ProviderError('NVIDIA', 502);
   }
-  throw new Error('The NVIDIA stream closed before completion.');
+  throw new ProviderError('NVIDIA', 502);
 }
 
 export function createProviders(secrets, fetcher = fetch) {
   async function post(url, key, data, signal, provider) {
-    const response = await fetcher(url, {
-      method: 'POST', redirect: 'error', signal,
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
+    let response;
+    try {
+      response = await fetcher(url, {
+        method: 'POST', redirect: 'error', signal,
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+    } catch (error) {
+      if (provider !== 'NVIDIA') throw error;
+      signal?.throwIfAborted();
+      throw new ProviderError(provider, 502);
+    }
     if (!response.ok) {
       const error = await response.json().catch(() => null);
       throw new ProviderError(provider, response.status,
-        `${error?.error?.code ?? ''} ${error?.error?.message ?? error?.detail ?? ''}`);
+        `${error?.error?.code ?? ''} ${error?.error?.message ?? error?.detail ?? error?.message ?? ''}`);
     }
     return response;
   }
@@ -94,7 +109,7 @@ export function createProviders(secrets, fetcher = fetch) {
           new Set(toolCalls.map(call => call.id)).size !== toolCalls.length) {
         throw new Error('NVIDIA returned incomplete tool calls.');
       }
-      if (!answer.trim() && !toolCalls.length) throw new Error('NVIDIA returned no answer. Try a shorter question.');
+      if (!answer.trim() && !toolCalls.length) throw new ProviderError('NVIDIA', 502);
       const content = answer.trim() + (truncated && !toolCalls.length ? '\n\n_Response reached the generation limit._' : '');
       return { content, toolCalls };
     },

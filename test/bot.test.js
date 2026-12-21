@@ -365,13 +365,60 @@ test('native SSE tool deltas assemble by index and only reasoning reaches the pr
 });
 
 test('NVIDIA classifies rate limits and context errors without exposing error bodies', async () => {
-  for (const [status, contextLength] of [[429, false], [400, true]]) {
+  for (const [status, contextLength, modelUnavailable] of [[429, false, true], [400, true, false], [401, false, false]]) {
     const providers = createProviders({}, async () => Response.json({
       error: { message: 'maximum context length', code: 'example' },
     }, { status }));
     await assert.rejects(providers.generate({ signal: signal() }), error =>
-      error.status === status && error.contextLength === contextLength && !error.message.includes('maximum'));
+      error.status === status && error.contextLength === contextLength &&
+      error.modelUnavailable === modelUnavailable && !error.message.includes('maximum'));
   }
+});
+
+test('chat falls back on NVIDIA outages and retries Ultra on the next turn', async t => {
+  const history = await openHistory(':memory:');
+  t.after(() => history.close());
+  const { chat, chatFallback } = config.models;
+  const requests = [];
+  let searches = 0;
+  const event = delta => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
+  const done = 'data: [DONE]\n\n';
+  const providers = createProviders({}, async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (url === 'https://api.tavily.com/search') {
+      searches++;
+      return Response.json({ results: [] });
+    }
+    requests.push(body);
+    switch (requests.length) {
+      case 1:
+        return Response.json({ detail: "Function id 'test': DEGRADED function cannot be invoked" }, { status: 400 });
+      case 3:
+        return new Response(event({ content: 'Discarded partial answer' }));
+      case 4:
+        return new Response(event({ tool_calls: [{ index: 0, id: 'search',
+          function: { name: 'search_web', arguments: '{"query":"example"}' },
+        }] }) + done);
+      default:
+        return new Response(event({ content: body.model === chat ? 'Ultra reply' : 'Lightning reply' }) + done);
+    }
+  });
+  const answerTurn = createAssistant({ config, history, providers });
+  let preview = '';
+  const turn = {
+    request: { channel: 'channel', text: 'Test query', files: [] }, signal: signal(),
+    status() { preview = ''; },
+    answerDelta(delta) { preview += delta; },
+  };
+  assert.equal((await answerTurn(turn)).answer, 'Lightning reply');
+  assert.equal((await answerTurn(turn)).answer, 'Lightning reply');
+  assert.equal(preview, 'Lightning reply');
+  assert.equal((await answerTurn(turn)).answer, 'Ultra reply');
+  assert.deepEqual(requests.map(request => request.model), [chat, chatFallback, chat, chatFallback, chatFallback, chat]);
+  assert.deepEqual(requests[1].messages, requests[0].messages);
+  assert.deepEqual(requests[3].messages, requests[2].messages);
+  assert.equal(requests[4].messages.at(-1).role, 'tool');
+  assert.equal(searches, 1);
 });
 
 test('preview coalesces reasoning edits, clears tool stages, and never edits after closing', async () => {

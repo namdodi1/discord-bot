@@ -217,16 +217,30 @@ export function createAssistant({ config, providers, history, validateUrl = publ
       { role: 'user', content: input },
     ];
     const continuation = [];
+    let model = models.chat;
+
+    async function generate(round) {
+      const options = {
+        messages: [...messages, ...continuation], maxTokens: limits.completionTokens, signal,
+        temperature: models.chatTemperature, tools, toolChoice: round === maxToolRounds ? 'none' : 'auto',
+        onReasoning: reasoning, onAnswer: answerDelta,
+      };
+      try {
+        return await providers.generate({ ...options, model });
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!error.modelUnavailable || !models.chatFallback || model === models.chatFallback) throw error;
+        model = models.chatFallback;
+        status('Switching to the backup model…');
+        return providers.generate({ ...options, model });
+      }
+    }
 
     let answer;
     try {
       for (let round = 0; round <= maxToolRounds; round++) {
         status('Thinking…');
-        const { content, toolCalls } = await providers.generate({
-          model: models.chat, messages: [...messages, ...continuation], maxTokens: limits.completionTokens, signal,
-          temperature: models.chatTemperature, tools, toolChoice: round === maxToolRounds ? 'none' : 'auto',
-          onReasoning: reasoning, onAnswer: answerDelta,
-        });
+        const { content, toolCalls } = await generate(round);
         if (!toolCalls.length) {
           answer = content;
           break;

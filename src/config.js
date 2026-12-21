@@ -32,7 +32,10 @@ export function loadConfig({ register = false } = {}) {
   if ([models?.chat, models?.vision, databasePath].some(value => typeof value !== 'string' || !value.trim())) {
     throw new Error('Set both model IDs and databasePath in config.json.');
   }
-  const { chatTemperature } = models;
+  const { chatFallback, chatTemperature } = models;
+  if (chatFallback !== undefined && (typeof chatFallback !== 'string' || !chatFallback.trim())) {
+    throw new Error('models.chatFallback must be a non-empty model ID.');
+  }
   if (chatTemperature !== undefined &&
       (!Number.isFinite(chatTemperature) || chatTemperature < 0 || chatTemperature > 1)) {
     throw new Error('models.chatTemperature must be a number between 0 and 1.');

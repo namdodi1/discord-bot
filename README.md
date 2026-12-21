@@ -72,6 +72,7 @@ The context estimate in `/status` uses one token per four UTF-8 bytes of the con
 A request includes saved questions and answers from its channel or thread, oldest first. An image sent by itself gets a description based on the new image, without using saved chat or web sources. The description is saved so you can ask follow-up questions. If NVIDIA rejects a request because it exceeds the context window, the bot reports that error. Hosted trial requests remain subject to NVIDIA's request limits and the account's availability. Tavily handles web extraction and search under your account's credits.
 
 NVIDIA requests use high reasoning effort for both chat and vision.
+When the chat model becomes unavailable, the bot retries with `models.chatFallback` and uses it for the rest of that reply. Each new request starts with the primary chat model.
 
 The bot can answer multiple requests in the same channel at once, up to the global `limits.concurrentTurns` setting. Each reply has its own stream and Stop button. A turn uses the channel history that was complete when the AI began processing it. Completed answers are added to the shared history in completion order.
 
