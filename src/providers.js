@@ -5,15 +5,16 @@ const nim = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const tavily = 'https://api.tavily.com';
 
 export class ProviderError extends Error {
-  constructor(provider, status, code = '') {
-    super(`${provider} request failed (${status}).`);
+  constructor(provider, status, code = '', options) {
+    super(`${provider} request failed (${status}).`, options);
     this.provider = provider;
     this.status = status;
     this.contextLength = status === 413 ||
       ([400, 422].includes(status) && /context.length|context window|maximum context|too many tokens|input.*too long|prompt.*too long|reduce.*tokens/i.test(code));
+    this.modelDegraded = provider === 'NVIDIA' && status === 400 && /\bDEGRADED function cannot be invoked\b/i.test(code);
     this.modelUnavailable = provider === 'NVIDIA' && !this.contextLength && (
       [408, 429, 432].includes(status) || (status >= 500 && status < 600) ||
-      (status === 400 && /\bDEGRADED function cannot be invoked\b/i.test(code))
+      this.modelDegraded
     );
   }
 }
@@ -35,8 +36,8 @@ export async function* readEvents(body) {
       }
       if (pending.length > 2000000) break;
     }
-  } catch {
-    throw new ProviderError('NVIDIA', 502);
+  } catch (cause) {
+    throw new ProviderError('NVIDIA', 502, '', { cause });
   }
   throw new ProviderError('NVIDIA', 502);
 }
@@ -53,7 +54,7 @@ export function createProviders(secrets, fetcher = fetch) {
     } catch (error) {
       if (provider !== 'NVIDIA') throw error;
       signal?.throwIfAborted();
-      throw new ProviderError(provider, 502);
+      throw new ProviderError(provider, 502, '', { cause: error });
     }
     if (!response.ok) {
       const error = await response.json().catch(() => null);

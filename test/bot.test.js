@@ -116,14 +116,18 @@ test('a failed follow-up keeps the first part and marks the incomplete reply', {
   const client = new EventEmitter();
   client.user = { id: 'bot' };
   const updates = [];
+  const logs = [];
   const { promise, resolve } = Promise.withResolvers();
   attachBot({ client, history, config: { ...config, discord: { guildId: '1', autoReplyChannelIds: [] } },
+    logger: (event, fields, level) => logs.push({ event, ...fields, level }),
     answerTurn: async () => ({ answer: 'x'.repeat(5000), input: 'input', stored: [], warnings: [] }) });
   let follows = 0;
   client.emit('messageCreate', {
     id: 'request', author: { id: 'user' }, guildId: '1', channelId: '2', content: '<@bot> Question',
     attachments: new Map(), mentions: { users: new Set(['bot']) },
-    channel: { type: ChannelType.GuildText, send: async () => { if (++follows === 2) throw new Error('Delivery failed'); } },
+    channel: { type: ChannelType.GuildText, send: async () => {
+      if (++follows === 2) throw Object.assign(new Error('Delivery failed with private content'), { code: 50013 });
+    } },
     reply: async original => {
       updates.push(original);
       return { edit: async update => { updates.push(update); if (update.content.includes('2/3')) resolve(); } };
@@ -135,6 +139,11 @@ test('a failed follow-up keeps the first part and marks the incomplete reply', {
   assert.ok(updates.at(-1).content.length <= 2000);
   assert.deepEqual(updates.at(-1).components, []);
   assert.equal(history.has('1:2', 'request'), false);
+  assert.deepEqual(logs.filter(entry => entry.event === 'discord.follow_up_failed').map(entry =>
+    [entry.requestId, entry.channelId, entry.level, entry.code, entry.sent, entry.total]),
+  [['request', '2', 'warn', 50013, 2, 3]]);
+  assert.ok(!JSON.stringify(logs).includes('private content'));
+  assert.ok(!JSON.stringify(logs).includes('Question'));
 });
 
 test('each request uses its channel prompt, inherited thread prompt, or the default file', async t => {
@@ -380,6 +389,7 @@ test('chat falls back on NVIDIA outages and retries Ultra on the next turn', asy
   t.after(() => history.close());
   const { chat, chatFallback } = config.models;
   const requests = [];
+  const logs = [];
   let searches = 0;
   const event = delta => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
   const done = 'data: [DONE]\n\n';
@@ -392,7 +402,7 @@ test('chat falls back on NVIDIA outages and retries Ultra on the next turn', asy
     requests.push(body);
     switch (requests.length) {
       case 1:
-        return Response.json({ detail: "Function id 'test': DEGRADED function cannot be invoked" }, { status: 400 });
+        return Response.json({ detail: "Function id 'private-id': DEGRADED function cannot be invoked" }, { status: 400 });
       case 3:
         return new Response(event({ content: 'Discarded partial answer' }));
       case 4:
@@ -409,6 +419,7 @@ test('chat falls back on NVIDIA outages and retries Ultra on the next turn', asy
     request: { channel: 'channel', text: 'Test query', files: [] }, signal: signal(),
     status() { preview = ''; },
     answerDelta(delta) { preview += delta; },
+    log: (event, fields) => logs.push({ event, ...fields }),
   };
   assert.equal((await answerTurn(turn)).answer, 'Backup reply');
   assert.equal((await answerTurn(turn)).answer, 'Backup reply');
@@ -419,6 +430,13 @@ test('chat falls back on NVIDIA outages and retries Ultra on the next turn', asy
   assert.deepEqual(requests[3].messages, requests[2].messages);
   assert.equal(requests[4].messages.at(-1).role, 'tool');
   assert.equal(searches, 1);
+  assert.ok(logs.some(entry => entry.event === 'model.failed' && entry.model === chat &&
+    entry.status === 400 && entry.modelDegraded === true));
+  assert.ok(logs.some(entry => entry.event === 'model.fallback' && entry.fallback === chatFallback));
+  assert.ok(logs.some(entry => entry.event === 'tool.completed' && entry.tool === 'search_web'));
+  for (const value of ['private-id', 'Test query', 'example', 'Backup reply']) {
+    assert.ok(!JSON.stringify(logs).includes(value));
+  }
 });
 
 test('preview coalesces reasoning edits, clears tool stages, and never edits after closing', async () => {

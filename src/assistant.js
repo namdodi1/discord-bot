@@ -1,4 +1,5 @@
 import { isImageAttachment, readAttachments } from './attachments.js';
+import { errorDetails } from './logging.js';
 import { publicUrl, webUrl } from './providers.js';
 import { loadPrompts } from './prompts.js';
 
@@ -55,7 +56,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
   getPrompt = loadPrompts(config.prompts) }) {
   const { limits, models } = config;
 
-  return async function answerTurn({ request, signal, status, reasoning, answerDelta }) {
+  return async function answerTurn({ request, signal, status, reasoning, answerDelta, log = () => {} }) {
     const { channel, text, files, quoted, author, discordEmojis } = request;
     const attachments = files.slice(0, limits.attachments);
     const images = attachments.filter(isImageAttachment);
@@ -120,6 +121,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         return found.length ? { sources: found } : reportFailure('No web results were found.');
       } catch (error) {
         signal.throwIfAborted();
+        log('tool.provider_failed', { tool: 'search_web', ...errorDetails(error) }, 'warn');
         return reportFailure(error.status === 429 || error.status === 432
           ? 'The web search service is rate limited.' : 'The web search service is unavailable.');
       }
@@ -140,8 +142,9 @@ export function createAssistant({ config, providers, history, validateUrl = publ
           }
         }
         return reportFailure('No suitable image was found.');
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        log('tool.provider_failed', { tool: 'send_image', ...errorDetails(error) }, 'warn');
         return reportFailure('Image search is unavailable.');
       }
     }
@@ -174,6 +177,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         return { sources: found, warnings: problems };
       } catch (error) {
         signal.throwIfAborted();
+        log('tool.provider_failed', { tool: 'read_links', ...errorDetails(error) }, 'warn');
         warnings.push(...problems);
         return reportFailure(error.status === 429 || error.status === 432
           ? 'The web extraction service is rate limited.' : 'The web extraction service is unavailable.');
@@ -219,6 +223,23 @@ export function createAssistant({ config, providers, history, validateUrl = publ
     const continuation = [];
     let model = models.chat;
 
+    async function requestModel(options, round) {
+      const fields = { model, round: round + 1 };
+      const started = performance.now();
+      log('model.started', fields);
+      try {
+        const result = await providers.generate({ ...options, model });
+        log('model.completed', { ...fields, elapsedMs: Math.round(performance.now() - started),
+          toolCalls: result.toolCalls.length });
+        return result;
+      } catch (error) {
+        signal.throwIfAborted();
+        log('model.failed', { ...fields, elapsedMs: Math.round(performance.now() - started),
+          ...errorDetails(error) }, 'warn');
+        throw error;
+      }
+    }
+
     async function generate(round) {
       const options = {
         messages: [...messages, ...continuation], maxTokens: limits.completionTokens, signal,
@@ -226,13 +247,14 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         onReasoning: reasoning, onAnswer: answerDelta,
       };
       try {
-        return await providers.generate({ ...options, model });
+        return await requestModel(options, round);
       } catch (error) {
         signal.throwIfAborted();
         if (!error.modelUnavailable || !models.chatFallback || model === models.chatFallback) throw error;
+        log('model.fallback', { model, fallback: models.chatFallback, round: round + 1 });
         model = models.chatFallback;
         status('Switching to the backup model…');
-        return providers.generate({ ...options, model });
+        return requestModel(options, round);
       }
     }
 
@@ -248,7 +270,12 @@ export function createAssistant({ config, providers, history, validateUrl = publ
         if (round === maxToolRounds) break;
         continuation.push({ role: 'assistant', content: content || null, tool_calls: toolCalls });
         for (const call of toolCalls) {
+          const tool = tools.find(entry => entry.function.name === call.function.name)?.function.name ?? 'unknown';
+          const started = performance.now();
+          log('tool.started', { tool });
           const result = await runTool(call);
+          log('tool.completed', { tool, elapsedMs: Math.round(performance.now() - started),
+            outcome: result.error ? 'failed' : 'ok' });
           continuation.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
         }
       }

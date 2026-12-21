@@ -29,6 +29,8 @@ Run `npm run register` when setting up the bot or updating its commands. It upda
 
 On Wispbyte, set `JS_FILE` to `index.js`. Keep `index.js`, `package.json`, and your separately uploaded `agent.env` in `/home/container`.
 
+The server console emits one JSON log entry per event. Filter by `requestId` to follow a Discord message or interaction through model attempts, fallback, tool calls, and reply delivery. Entries include timings, available error codes, and Discord channel IDs. Chat content, prompts, tool arguments, and credentials are excluded.
+
 The SQLite database defaults to `data/chat.sqlite`. It stores conversation content, extracted text, sources, and the latest reasoning for each channel or thread. The latest reasoning survives bot restarts, and clearing channel history with `/reset` also clears its saved reasoning. The live reasoning preview is visible in the channel. Replies support Discord Markdown, Unicode emoji, and available custom server emoji.
 
 ## System prompts

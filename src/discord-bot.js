@@ -4,6 +4,7 @@ import {
 } from 'discord.js';
 import { findUrls } from './assistant.js';
 import { readTextAttachment } from './attachments.js';
+import { errorDetails, writeLog } from './logging.js';
 import { previewEdits, splitMessage } from './presentation.js';
 
 const noMentions = { parse: [], repliedUser: false };
@@ -61,12 +62,6 @@ function textResult({ answer, warnings }) {
   return [answer,
     warnings.length && `**Unavailable or limited inputs**\n${warnings.map(note => '- ' + note).join('\n')}`,
   ].filter(Boolean).join('\n\n');
-}
-
-function logFailure(error) {
-  const value = error?.status ?? error?.code;
-  const suffix = typeof value === 'number' ? ` (${value})` : '';
-  console.error(`Discord bot operation failed${suffix}.`);
 }
 
 async function discordInput(text, origin, target, referencedId, botId, signal) {
@@ -127,7 +122,7 @@ async function discordInput(text, origin, target, referencedId, botId, signal) {
   return { files: [...files.values()], quoted: quoted.join('\n\n').slice(0, 16000), warnings };
 }
 
-async function openDelivery(origin, interaction) {
+async function openDelivery(origin, interaction, log) {
   const controls = [row(button(`stop:${origin.id}`, 'Stop', ButtonStyle.Danger))];
   const initial = payload('**Thinking…**', controls);
   let edit;
@@ -136,14 +131,15 @@ async function openDelivery(origin, interaction) {
     await origin.deferReply();
     edit = update => origin.editReply(update);
     follow = update => origin.followUp(update);
-    await edit(initial).catch(logFailure);
+    await edit(initial).catch(error => log('discord.initial_edit_failed', errorDetails(error), 'warn'));
   } else {
     const message = await origin.reply(initial);
     edit = update => message.edit(update);
     follow = update => origin.channel.send(update);
   }
 
-  const preview = previewEdits({ edit: content => edit(payload(content, controls)), onError: logFailure });
+  const preview = previewEdits({ edit: content => edit(payload(content, controls)),
+    onError: error => log('discord.preview_failed', errorDetails(error), 'warn') });
   let sent = 0;
   async function finishNotice(content) {
     await preview.close();
@@ -163,6 +159,7 @@ async function openDelivery(origin, interaction) {
         posted = await edit(first);
       } catch (error) {
         if (!imageUrl) throw error;
+        log('discord.image_embed_failed', errorDetails(error), 'warn');
         chunks.push(imageUrl);
         first = payload(chunks[0]);
         posted = await edit(first);
@@ -174,12 +171,12 @@ async function openDelivery(origin, interaction) {
           sent++;
         }
       } catch (error) {
-        logFailure(error);
+        log('discord.follow_up_failed', { sent, total: chunks.length, ...errorDetails(error) }, 'warn');
         const notice = `Chỉ gửi được ${sent}/${chunks.length} phần của câu trả lời.`;
         const marked = chunks[0] + '\n\n' + notice;
         const update = marked.length <= 2000 ? { ...first, content: marked }
           : { ...first, embeds: [...(first.embeds ?? []), { description: notice }] };
-        await edit(update).catch(logFailure);
+        await edit(update).catch(error => log('discord.partial_notice_failed', errorDetails(error), 'warn'));
       }
       return { sent, total: chunks.length, url: posted?.url };
     },
@@ -196,7 +193,7 @@ function responseError(error, signal) {
   return 'I could not complete this request. Please try again.';
 }
 
-export function attachBot({ client, config, answerTurn, history, getPrompt }) {
+export function attachBot({ client, config, answerTurn, history, getPrompt, logger = writeLog }) {
   const active = new Map();
   const sessions = new Map();
   const cooldowns = new Map();
@@ -206,6 +203,9 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
   const parentId = origin => origin.channel?.isThread?.() ? origin.channel.parentId : undefined;
   const activePrompt = origin => getPrompt(origin.channelId, parentId(origin));
   const canEditPrompt = origin => origin.memberPermissions?.has(PermissionFlagsBits.Administrator);
+  const withOrigin = origin => (event, fields, level) => logger(event, {
+    requestId: origin.id, guildId: origin.guildId, channelId: origin.channelId, ...fields,
+  }, level);
 
   function saveSession(id, session) {
     const now = Date.now();
@@ -228,9 +228,12 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     if (active.has(origin.id) || history.has(channel, origin.id)) return;
     const user = interaction ? origin.user : origin.author;
     const now = Date.now();
+    const log = withOrigin(origin);
     const blocked = active.size >= limits.concurrentTurns ? 'I’m busy right now. Please try again shortly.' :
       (cooldowns.get(user.id) > now ? 'Please wait a few seconds before starting another request.' : null);
     if (blocked) {
+      log('turn.blocked', { activeTurns: active.size,
+        reason: active.size >= limits.concurrentTurns ? 'capacity' : 'cooldown' });
       return interaction ? privateReply(origin, blocked) : origin.reply(payload(blocked));
     }
     const controller = new AbortController();
@@ -243,11 +246,17 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     let reasoning = '';
     let reasoningTruncated = false;
     let nextReasoningStage = false;
+    let stage = 'open_reply';
     try {
-      delivery = await openDelivery(origin, interaction);
+      log('turn.started', { source: interaction ? 'interaction' : 'message', activeTurns: active.size });
+      delivery = await openDelivery(origin, interaction, log);
       const preview = delivery.preview;
+      stage = 'resolve_input';
       const resolved = await discordInput(text, origin, target, referencedId, client.user.id, signal);
       signal.throwIfAborted();
+      log('turn.input_resolved', { attachments: resolved.files.length, hasQuotedMessage: Boolean(resolved.quoted),
+        warnings: resolved.warnings.length });
+      stage = 'answer';
       const reply = await answerTurn({
         request: {
           text, ...resolved, channel, channelId: origin.channelId,
@@ -257,6 +266,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
           discordEmojis: guildEmojiTags(origin.guild),
         },
         signal,
+        log,
         status(status) {
           nextReasoningStage = Boolean(reasoning);
           preview.status(status);
@@ -273,18 +283,28 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
         },
         answerDelta: preview.answer,
       });
+      stage = 'deliver_reply';
       await preview.close();
       signal.throwIfAborted();
       task.finishing = true;
       const result = await delivery.send(textResult(reply), reply.imageUrl);
-      if (result.sent !== result.total) return;
+      if (result.sent !== result.total) {
+        log('turn.partial', { sent: result.sent, total: result.total, elapsedMs: Date.now() - now }, 'warn');
+        return;
+      }
+      stage = 'save_history';
       history.saveReply(channel, origin.id, reply, {
         text: reasoning.trim(), truncated: reasoningTruncated, url: result.url,
       });
+      log('turn.completed', { elapsedMs: Date.now() - now, parts: result.sent,
+        warnings: reply.warnings.length, hasImage: Boolean(reply.imageUrl) });
     } catch (error) {
       task.finishing = true;
-      if (!signal.aborted) logFailure(error);
-      await delivery?.fail(responseError(error, signal)).catch(logFailure);
+      const elapsedMs = Date.now() - now;
+      if (signal.aborted) log('turn.stopped', { stage, elapsedMs });
+      else log('turn.failed', { stage, elapsedMs, ...errorDetails(error) }, 'error');
+      await delivery?.fail(responseError(error, signal))
+        .catch(noticeError => log('discord.error_notice_failed', errorDetails(noticeError), 'warn'));
     } finally {
       active.delete(origin.id);
     }
@@ -458,9 +478,11 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
 
   client.on('interactionCreate', origin => {
     void onInteraction(origin).catch(async error => {
-      logFailure(error);
+      const log = withOrigin(origin);
+      log('discord.interaction_failed', errorDetails(error), 'error');
       if (origin.deferred || origin.replied) return;
-      await privateReply(origin, 'Something went wrong. Please try again.').catch(logFailure);
+      await privateReply(origin, 'Something went wrong. Please try again.')
+        .catch(noticeError => log('discord.error_notice_failed', errorDetails(noticeError), 'warn'));
     });
   });
   client.on('messageCreate', message => {
@@ -469,6 +491,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
     const text = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim();
     if (!text && !message.attachments.size && !message.reference?.messageId &&
         !message.messageSnapshots?.size && !message.mentions.users.has(client.user.id)) return;
-    void runTurn(message, text, { referencedId: message.reference?.messageId }).catch(logFailure);
+    void runTurn(message, text, { referencedId: message.reference?.messageId })
+      .catch(error => withOrigin(message)('discord.message_failed', errorDetails(error), 'error'));
   });
 }
