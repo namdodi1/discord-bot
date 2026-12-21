@@ -16,7 +16,6 @@
   "databasePath": "data/chat.sqlite",
   "limits": {
     "completionTokens": 8192,
-    "timeoutMs": 180000,
     "concurrentTurns": 2,
     "cooldownMs": 10000,
     "attachments": 4,

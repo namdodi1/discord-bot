@@ -39,7 +39,7 @@ export function loadConfig({ register = false } = {}) {
   }
   const bounds = {
     completionTokens: [256, 32768],
-    timeoutMs: [1000, 240000], concurrentTurns: [1, 10], cooldownMs: [0, 60000],
+    concurrentTurns: [1, 10], cooldownMs: [0, 60000],
     attachments: [1, 4], attachmentBytes: [1, 10485760],
     documentCharacters: [1, 100000], links: [1, 3],
   };

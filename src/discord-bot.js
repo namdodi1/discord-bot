@@ -187,8 +187,7 @@ async function openDelivery(origin, interaction) {
 }
 
 function responseError(error, signal) {
-  if (signal.aborted) return signal.reason?.name === 'TimeoutError'
-    ? 'The request timed out. Please try again.' : 'Stopped.';
+  if (signal.aborted) return 'Stopped.';
   if (error.status === 429 || error.status === 432) return 'The AI service is rate limited. Try again later.';
   if (error.status === 401 || error.status === 403) return 'The AI service rejected its credentials. Ask an administrator to check setup.';
   if (error.contextLength) {
@@ -235,7 +234,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt }) {
       return interaction ? privateReply(origin, blocked) : origin.reply(payload(blocked));
     }
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(limits.timeoutMs)]);
+    const { signal } = controller;
     const task = { channel, owner: user.id, controller, finishing: false };
     active.set(origin.id, task);
     for (const [id, until] of cooldowns) if (until <= now) cooldowns.delete(id);
