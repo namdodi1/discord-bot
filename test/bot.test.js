@@ -16,7 +16,7 @@ import { commands } from '../src/commands.js';
 import { attachBot } from '../src/discord-bot.js';
 import { extractDocx } from '../src/documents.js';
 import { openHistory } from '../src/history.js';
-import { previewEdits, splitMessage } from '../src/presentation.js';
+import { formatDiscordText, previewEdits, splitMessage } from '../src/presentation.js';
 import { loadPrompts, reloadPrompts } from '../src/prompts.js';
 import { createProviders, ProviderError, publicUrl } from '../src/providers.js';
 
@@ -457,6 +457,22 @@ test('preview coalesces reasoning edits, clears tool stages, and never edits aft
   assert.equal(edits.length, 2);
 });
 
+test('Discord turns Markdown tables into bullets and preserves ordinary code and pipes', () => {
+  const code = '```js\nconst flags = READ | WRITE;\n```';
+  const original = [
+    'Options', '', '| Name | Details |', '| :--- | ---: |',
+    '| Alpha | A \\| B |', '| Beta | [Link](https://example.org) |', '',
+    'Price | Rating', '--- | ---', '10 | Good', '',
+    '```markdown', '| Status |', '| --- |', '| Ready |', '```', '', code, 'X | Y',
+  ].join('\n');
+  assert.equal(formatDiscordText(original), [
+    'Options', '', '- Name — Alpha · Details — A \\| B',
+    '- Name — Beta · Details — [Link](https://example.org)', '',
+    '- Price — 10 · Rating — Good', '', '- Status — Ready', '', code, 'X | Y',
+  ].join('\n'));
+  assert.equal(formatDiscordText('```md\n| Name |\n| --- |\n| Alpha |\n'), '- Name — Alpha');
+});
+
 test('oversized fenced code stays fenced and fits Discord messages', () => {
   const chunks = splitMessage('Intro\n```js\n' + 'const text = "🙂";\n'.repeat(400) + '```\nEnd');
   assert.ok(chunks.length > 1);
@@ -745,6 +761,10 @@ test('Discord streams reasoning and the answer before completion in the same rep
   const shown = once(stages, 'preview');
   const shownPartial = once(stages, 'partial');
   const updates = [];
+  const answerTable = '| Item | Result |\n| --- | --- |\n| First | Ready |';
+  const nextRow = '\n| Second | Done |';
+  const firstBullet = '- Item — First · Result — Ready';
+  const finalBullets = `${firstBullet}\n- Item — Second · Result — Done`;
   attachBot({
     client, history, config: { ...config, discord: { guildId: 'guild', autoReplyChannelIds: [] } },
     async answerTurn({ request, reasoning, answerDelta }) {
@@ -752,11 +772,11 @@ test('Discord streams reasoning and the answer before completion in the same rep
       reasoning('Compare the evidence.');
       await shown;
       reasoning('\n' + 'More evidence.\n'.repeat(160) + 'End of reasoning.');
-      answerDelta('Final');
+      answerDelta(answerTable);
       await shownPartial;
-      answerDelta(' answer.');
+      answerDelta(nextRow);
       const sources = [{ title: 'Example', url: 'https://example.org/test', text: 'Evidence.' }];
-      return { answer: 'Final answer.', sources, warnings: [], input: 'prompt', stored: sources };
+      return { answer: answerTable + nextRow, sources, warnings: [], input: 'prompt', stored: sources };
     },
   });
   client.emit('messageCreate', {
@@ -773,8 +793,8 @@ test('Discord streams reasoning and the answer before completion in the same rep
       return { edit: async update => {
         updates.push(update);
         if (update.content.includes('Compare the evidence.')) stages.emit('preview');
-        if (update.content === 'Final') stages.emit('partial');
-        if (update.content === 'Final answer.') stages.emit('finished');
+        if (update.content === firstBullet) stages.emit('partial');
+        if (update.content === finalBullets) stages.emit('finished');
         return { url: 'https://discord.com/channels/guild/channel/answer' };
       } };
     },
@@ -783,8 +803,8 @@ test('Discord streams reasoning and the answer before completion in the same rep
   assert.equal(updates.length, 4);
   assert.match(updates[0].content, /Thinking/);
   assert.equal(updates[1].content, '**Thinking…**\nCompare the evidence.');
-  assert.equal(updates[2].content, 'Final');
-  assert.equal(updates[3].content, 'Final answer.');
+  assert.equal(updates[2].content, firstBullet);
+  assert.equal(updates[3].content, finalBullets);
   assert.deepEqual(updates[3].components, []);
   assert.deepEqual(updates[3].allowedMentions.parse, []);
   await sleep(0);

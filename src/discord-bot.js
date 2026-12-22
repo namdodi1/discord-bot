@@ -5,7 +5,7 @@ import {
 import { findUrls } from './assistant.js';
 import { readTextAttachment } from './attachments.js';
 import { errorDetails, writeLog } from './logging.js';
-import { previewEdits, splitMessage } from './presentation.js';
+import { formatDiscordText, previewEdits, splitMessage } from './presentation.js';
 
 const noMentions = { parse: [], repliedUser: false };
 const sessionMs = 15 * 60 * 1000;
@@ -151,7 +151,7 @@ async function openDelivery(origin, interaction, log) {
       if (!sent) await finishNotice(content);
     },
     async send(content, imageUrl) {
-      const chunks = splitMessage(content);
+      const chunks = splitMessage(formatDiscordText(content));
       let first = payload(chunks[0]);
       if (imageUrl) first.embeds = [{ image: { url: imageUrl }, title: 'Mở ảnh', url: imageUrl }];
       let posted;
@@ -341,7 +341,7 @@ export function attachBot({ client, config, answerTurn, history, getPrompt, logg
     const heading = latest.url ? '**Reasoning for the [latest answer](' + latest.url + ')**' :
       '**Reasoning for the latest answer**';
     const header = latest.truncated ? heading + '\n_Only the most recent portion was retained._' : heading;
-    const content = header + '\n\n' + latest.text;
+    const content = header + '\n\n' + formatDiscordText(latest.text);
     const options = { flags: MessageFlags.Ephemeral | MessageFlags.SuppressEmbeds };
     const [first, ...rest] = content.length <= 2000 ? [content] : splitMessage(content);
     await origin.reply({ ...payload(first), ...options });
