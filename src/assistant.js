@@ -77,7 +77,7 @@ export function createAssistant({ config, providers, history, validateUrl = publ
     const tools = standaloneImage ? [] : [searchTool, readTool, imageTool];
     let imageAttempted = false;
     let imageUrl;
-    const attachmentOptions = { question: text, providers, config, signal, status, reasoning, visionPrompt };
+    const attachmentOptions = { question: text, providers, config, signal, status, reasoning, visionPrompt, log };
     const { notes: imageNotes, evidence: imageObservations } = await readAttachments({
       ...attachmentOptions, files: images,
     });

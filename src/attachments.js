@@ -1,10 +1,20 @@
 import { extname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { extractDocx } from './documents.js';
+import { errorDetails } from './logging.js';
 import { loadVisionPrompt } from './prompts.js';
 
 const types = new Set(['.txt', '.md', '.markdown', '.csv', '.json', '.docx', '.png', '.jpg', '.jpeg']);
 const imageTypes = new Set(['.png', '.jpg', '.jpeg']);
+const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+
+function imageDataUrl(bytes) {
+  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const isPng = data.subarray(0, pngSignature.length).equals(pngSignature);
+  const isJpeg = data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+  if (!isPng && !isJpeg) throw new Error('Attachment is not a PNG or JPEG image.');
+  return `data:image/${isPng ? 'png' : 'jpeg'};base64,${data.toString('base64')}`;
+}
 
 export function isImageAttachment(file) {
   return imageTypes.has(extname(String(file.name ?? '')).toLowerCase());
@@ -76,7 +86,8 @@ function attachmentIssue(error, isImage) {
   return 'Could not read this attachment. It may be inaccessible or invalid.';
 }
 
-export async function readAttachments({ files, question, providers, config, signal, status, reasoning, visionPrompt }) {
+export async function readAttachments({ files, question, providers, config, signal, status, reasoning, visionPrompt,
+  log = () => {} }) {
   const { limits, models } = config;
   const notes = [];
   const evidence = [];
@@ -91,17 +102,26 @@ export async function readAttachments({ files, question, providers, config, sign
       continue;
     }
     const isImage = imageTypes.has(extension);
+    let stage = 'download';
     try {
       const url = discordAttachmentUrl(file.url);
       status(isImage ? 'Analyzing the image…' : 'Reading the attachment…');
+      const bytes = await download(url, limits.attachmentBytes,
+        AbortSignal.any([signal, AbortSignal.timeout(15000)]));
       let result;
       if (isImage) {
+        stage = 'decode_image';
+        const dataUrl = imageDataUrl(bytes);
+        stage = 'vision';
         visionPrompt ??= loadVisionPrompt();
-        const observation = await inspectImage({ url, question, providers, model: models.vision, signal, reasoning, visionPrompt });
+        const started = performance.now();
+        log('vision.started', { model: models.vision, bytes: bytes.byteLength });
+        const observation = await inspectImage({ url: dataUrl, question, providers, model: models.vision,
+          signal, reasoning, visionPrompt });
+        log('vision.completed', { model: models.vision, elapsedMs: Math.round(performance.now() - started) });
         result = { text: observation.content };
       } else {
-        const bytes = await download(url, limits.attachmentBytes,
-          AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+        stage = 'read_document';
         result = extension === '.docx'
           ? await extractDocx(bytes, signal)
           : { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim() };
@@ -116,7 +136,8 @@ export async function readAttachments({ files, question, providers, config, sign
       evidence.push({ name, text: result.text.slice(0, limits.documentCharacters) });
     } catch (error) {
       signal.throwIfAborted();
-      notes.push(`${name}: ${attachmentIssue(error, isImage)}`);
+      log('attachment.failed', { stage, type: isImage ? 'image' : 'document', ...errorDetails(error) }, 'warn');
+      notes.push(`${name}: ${attachmentIssue(error, stage === 'vision')}`);
     }
   }
   return { notes, evidence };

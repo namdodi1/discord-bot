@@ -22,6 +22,7 @@ import { createProviders, ProviderError, publicUrl } from '../src/providers.js';
 
 const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
 const signal = () => new AbortController().signal;
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR6EAAAAASUVORK5CYII=';
 
 test('/status privately reports context for the current thread only', async t => {
   const names = commands.map(command => command.name);
@@ -551,6 +552,7 @@ test('an image request returns a public image alongside the caption', async t =>
 });
 
 test('a standalone upload uses the new image without revisiting the previous web question', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Buffer.from(png, 'base64')));
   const history = await openHistory(':memory:');
   t.after(() => history.close());
   const source = { url: 'https://example.com/weather', title: 'Weather', text: 'Previous web result' };
@@ -561,7 +563,7 @@ test('a standalone upload uses the new image without revisiting the previous web
     async generate({ model, messages, tools }) {
       calls.push(model);
       if (model === config.models.vision) {
-        assert.equal(messages[1].content[1].image_url.url, file.url);
+        assert.equal(messages[1].content[1].image_url.url, `data:image/png;base64,${png}`);
         return { content: 'Biển báo ghi EXIT.', toolCalls: [] };
       }
       assert.deepEqual(tools, []);
@@ -587,6 +589,7 @@ test('a standalone upload uses the new image without revisiting the previous web
 });
 
 test('captioned images are inspected before chat can search, read, and stream the answer', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Buffer.from(png, 'base64')));
   const history = await openHistory(':memory:');
   t.after(() => history.close());
   let calls = 0;
@@ -616,7 +619,7 @@ test('captioned images are inspected before chat can search, read, and stream th
         vision++;
         assert.equal(calls, 0);
         assert.match(messages[1].content[0].text, /What does the sign say/);
-        assert.equal(messages[1].content[1].image_url.url, file.url);
+        assert.equal(messages[1].content[1].image_url.url, `data:image/png;base64,${png}`);
         return { content: 'The attached sign says EXIT.', toolCalls: [] };
       }
       if (++calls === 1) {
@@ -683,25 +686,36 @@ test('PDF attachments are rejected before download', async () => {
   });
 });
 
-test('image attachments use the vision model and pass its observations to the turn', async () => {
+test('image attachments download from Discord and send only the encoded image to vision', async t => {
   const url = 'https://cdn.discordapp.com/attachments/123/456/sign.png?ex=example';
+  const fetcher = t.mock.method(globalThis, 'fetch', async value => new Response(value === url
+    ? Buffer.from(png, 'base64') : 'Not an image'));
+  let visionCalls = 0;
   const result = await readAttachments({
     files: [
       { name: 'sign.png', url, size: 1000 },
       { name: 'private.png', url: 'https://example.org/attachments/secret.png', size: 1000 },
+      { name: 'invalid.png', url: 'https://cdn.discordapp.com/attachments/123/456/invalid.png', size: 1000 },
     ],
     question: 'What does the sign say?', config, signal: signal(), status() {}, reasoning() {},
     providers: { async generate({ model, messages }) {
+      visionCalls++;
       assert.equal(model, config.models.vision);
-      assert.equal(messages[1].content[1].image_url.url, url);
+      assert.equal(messages[1].content[1].image_url.url, `data:image/png;base64,${png}`);
       return { content: 'The sign says EXIT.', toolCalls: [] };
     } },
   });
   assert.deepEqual(result.evidence, [{ name: 'sign.png', text: 'The sign says EXIT.' }]);
+  assert.equal(fetcher.mock.callCount(), 2);
+  assert.equal(fetcher.mock.calls[0].arguments[0], url);
+  assert.equal(fetcher.mock.calls[0].arguments[1].redirect, 'error');
+  assert.equal(visionCalls, 1);
   assert.match(result.notes[0], /private\.png: Could not read/);
+  assert.match(result.notes[1], /invalid\.png: Could not read/);
 });
 
-test('vision retries a gateway failure once and recovers or reports the NVIDIA outage', async () => {
+test('vision retries a gateway failure once and recovers or reports the NVIDIA outage', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Buffer.from(png, 'base64')));
   const files = [{ name: 'sign.png', url: 'https://cdn.discordapp.com/attachments/123/456/sign.png', size: 1000 }];
   const inspect = async (recovers) => {
     let attempts = 0;
